@@ -458,7 +458,7 @@
     changes: { label: 'tileHistory', title: 'titleHistory', empty: '' },
   };
   const freshActions = () => ({ times: [], pausedUntil: 0, warned: false });
-  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, queue: null, seenAt: 0, selecting: false, picked: new Set(), stale: false, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
+  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, queue: null, seenAt: 0, filtersOpen: false, back: 'notback', selecting: false, picked: new Set(), stale: false, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
   const live = { following: 0, followers: 0 };
   const ui = {};
   // Small preferences, remembered across visits: language, panel width, and the pause after Instagram asks us to slow down.
@@ -620,8 +620,21 @@
     ui.resume = h('div', { class: 'update resume', hidden: true }, ui.resumeText, ui.resumeGo, ui.resumeDrop);
     ui.more = h('div', { class: 'more', hidden: true });
     ui.batchStatus = h('div', { class: 'hint', role: 'status', hidden: true });
-    ui.toolbar = h('div', { class: 'toolbar' }, ui.search, ui.hideDoneWrap, ui.showProtectedWrap, ui.onlyLeftWrap, ui.kindFilter, ui.sortSel, ui.countsBtn, ui.batchWrap, ui.evFilter, ui.copy, ui.download, ui.protectedBtn, ui.pendingBtn, ui.logBtn, ui.share);
+    // One row: the search, the filters (folded, with how many are on) and everything else under More.
+    ui.filtersBtn = h('button', { class: 'btn small', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'fbc-filters', onclick: () => { state.filtersOpen = !state.filtersOpen; updateFilters(); } });
+    ui.filtersClear = h('button', { class: 'btn small', type: 'button', onclick: () => clearFilters() });
+    ui.filters = h('div', { class: 'toolbar filters', id: 'fbc-filters', hidden: true }, ui.sortSel, ui.kindFilter, ui.hideDoneWrap, ui.showProtectedWrap, ui.onlyLeftWrap, ui.filtersClear);
+    ui.moreBtn = h('button', { class: 'btn small', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'fbc-menu', onclick: () => openMenu(ui.menu.hidden) });
+    ui.menuLists = h('div', { class: 'mhead' });
+    ui.menuTools = h('div', { class: 'mhead' });
+    ui.menu = h('div', { class: 'menu', id: 'fbc-menu', hidden: true, onclick: (e) => { if (e.target.closest('button')) openMenu(false); } },
+      ui.menuLists, ui.protectedBtn, ui.pendingBtn, ui.logBtn, ui.menuTools, ui.countsBtn, ui.copy, ui.download, ui.share);
+    for (const b of ui.menu.querySelectorAll('button')) b.className = 'mitem';
+    ui.countsStop = h('button', { class: 'btn small', type: 'button', hidden: true, onclick: () => loadCounts() }); // the progress of Load counts, whose own button is in the closed menu
+    ui.toolbar = h('div', { class: 'toolbar' }, ui.search, ui.evFilter, ui.filtersBtn, h('div', { class: 'morewrap' }, ui.moreBtn, ui.menu));
     ui.listTitle = h('div', { class: 'listtitle' });
+    ui.back = h('button', { class: 'btn small', type: 'button', hidden: true, onclick: () => { state.tab = state.back; renderList(); } });
+    ui.titleRow = h('div', { class: 'toolbar titlerow' }, ui.listTitle, ui.back);
     ui.chart = h('div', { class: 'charthost', hidden: true });
     // Protected accounts: paste, import, export, and the list itself.
     ui.protHint = h('div', { class: 'hint' });
@@ -688,7 +701,7 @@
     ui.list = h('div', { class: 'list' });
     ui.empty = h('div', { class: 'empty', hidden: true });
     ui.notice = h('div', { class: 'notice', hidden: true });
-    ui.results = h('div', { class: 'results', hidden: true }, ui.ledger, ui.notice, ui.resume, ui.tiles, ui.toolbar, ui.batchStatus, ui.listTitle, ui.chart, ui.prot, ui.pend, ui.list, ui.more);
+    ui.results = h('div', { class: 'results', hidden: true }, ui.ledger, ui.notice, ui.resume, ui.tiles, ui.toolbar, ui.filters, ui.batchWrap, ui.countsStop, ui.batchStatus, ui.titleRow, ui.chart, ui.prot, ui.pend, ui.list, ui.more);
     ui.toast = h('div', { class: 'toast', role: 'status', hidden: true });
     ui.modalTitle = h('div', { class: 'mtitle' });
     ui.modalText = h('div', { class: 'mtext' });
@@ -725,6 +738,7 @@
     ui.lightbox = h('div', { class: 'lightbox', hidden: true, onclick: (e) => { if (e.target === ui.lightbox) closeLightbox(); } },
       h('div', { class: 'lbbox' }, ui.lbImg, ui.lbName, ui.lbOpt, h('div', { class: 'lbbar' }, ui.lbFull, ui.lbSave, ui.lbClose)));
     root.append(ui.fabwrap, ui.drawer, ui.lightbox);
+    root.addEventListener('click', (e) => { if (!ui.menu.hidden && !ui.menu.parentNode.contains(e.target)) openMenu(false); });
     relabel();
     wireResize();
     wireFabDrag();
@@ -806,6 +820,12 @@
     ui.search.setAttribute('aria-label', t('searchPh'));
     ui.hideDoneText.textContent = t('hideHandled');
     ui.copy.textContent = t('copyUsernames');
+    ui.moreBtn.textContent = t('more');
+    ui.menuLists.textContent = t('menuLists');
+    ui.menuTools.textContent = t('menuTools');
+    ui.filtersClear.textContent = t('filtersClear');
+    ui.back.textContent = t('backToList');
+    updateFilters();
     const optKeys = ['filterAll', 'filterOthers', 'filterGained', 'filterLost', 'filterYouFollowed', 'filterYouUnfollowed', 'filterDeactivated', 'filterReactivated', 'filterRenamed'];
     ui.filterOpts.forEach((o, i) => { o.textContent = t(optKeys[i]); });
     for (const k of Object.keys(TABS)) ui.tile[k].label.textContent = t(TABS[k].label);
@@ -818,7 +838,7 @@
     const sortKeys = ['sortName', 'sortFollowers', 'sortRatio', 'sortSince'];
     ui.sortOpts.forEach((o, i) => { o.textContent = t(sortKeys[i]); });
     ui.countsBtn.title = t('loadCountsTitle', { n: COUNTS.max });
-    if (!state.countsRun) ui.countsBtn.textContent = t('loadCounts');
+    ui.countsBtn.textContent = t('loadCounts');
     ui.download.textContent = t('download');
     ui.protAdd.textContent = t('add');
     ui.protImport.textContent = t('importBtn');
@@ -1110,6 +1130,28 @@
       root.append(a); a.click(); a.remove();
       toast(t('toastImgOpen'));
     }
+  }
+  function openMenu(on) {
+    ui.menu.hidden = !on;
+    ui.moreBtn.setAttribute('aria-expanded', String(on));
+  }
+  // How many filters hide or add rows in the list on screen; a folded filter must not go unnoticed.
+  function updateFilters() {
+    const list = state.tab in TABS && state.tab !== 'changes';
+    const on = [state.hideDone, state.showProtected && state.tab === 'notback', state.onlyLeft, state.kind !== 'all'].filter(Boolean).length;
+    ui.filtersBtn.hidden = !list;
+    ui.filtersBtn.textContent = on ? t('filtersOn', { n: num(on) }) : t('filters');
+    ui.filtersBtn.classList.toggle('on', on > 0);
+    ui.filtersBtn.setAttribute('aria-expanded', String(state.filtersOpen));
+    ui.filters.hidden = !list || !state.filtersOpen;
+    ui.filtersClear.hidden = !on;
+  }
+  function clearFilters() {
+    state.hideDone = state.showProtected = state.onlyLeft = false;
+    state.kind = 'all';
+    ui.hideDone.checked = ui.showProtected.checked = ui.onlyLeft.checked = false;
+    ui.kindFilter.value = 'all';
+    renderList();
   }
   function updateProtectedBtn() { ui.protectedBtn.textContent = t('protectedBtn', { n: num(Object.keys(state.white).length) }); }
   function updateSideBtns() {
@@ -1677,16 +1719,16 @@
     const side = prot || pend || acts;
     ui.chart.hidden = !history;
     ui.evFilter.hidden = !history;
-    ui.hideDoneWrap.hidden = history || side;
-    ui.kindFilter.hidden = history || side;
-    ui.sortSel.hidden = history || side;
-    ui.countsBtn.hidden = history || side;
+    ui.countsBtn.hidden = history || side || !!state.countsRun;
+    ui.back.hidden = !side;
+    if (!side) state.back = state.tab;
     ui.showProtectedWrap.hidden = state.tab !== 'notback';
     ui.batchWrap.hidden = state.tab !== 'notback' && !state.batch;
     const leftRows = state.tab === 'fans' ? state.lists.fans.filter((r) => state.left.has(r.u)) : whoLeft(state.lists.notback.filter((r) => !isProtected(r.u)), state.left);
     ui.onlyLeftWrap.hidden = (state.tab !== 'notback' && state.tab !== 'fans') || !leftRows.length;
     if (ui.onlyLeftWrap.hidden && state.onlyLeft) { state.onlyLeft = false; ui.onlyLeft.checked = false; } // a hidden filter must not keep filtering
     ui.share.hidden = side;
+    updateFilters();
     ui.prot.hidden = !prot;
     ui.pend.hidden = !pend;
     ui.list.hidden = prot;
@@ -2652,8 +2694,10 @@
     const ctl = { cancelled: false };
     state.countsRun = ctl;
     let done = 0;
-    const label = () => { ui.countsBtn.textContent = t('loadingCounts', { a: num(done), b: num(todo.length) }); };
+    const label = () => { ui.countsStop.textContent = t('loadingCounts', { a: num(done), b: num(todo.length) }); };
     label();
+    ui.countsStop.hidden = false;
+    ui.countsBtn.hidden = true;
     try {
       for (const r of todo) {
         if (ctl.cancelled) break;
@@ -2677,7 +2721,7 @@
     } finally {
       state.countsRun = null;
       saveCounts();
-      ui.countsBtn.textContent = t('loadCounts');
+      ui.countsStop.hidden = true;
       renderList();
       showHealth();
     }
@@ -3064,6 +3108,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!ui.lightbox.hidden) { closeLightbox(); return; }
+    if (state.open && !ui.menu.hidden) { openMenu(false); ui.moreBtn.focus(); return; }
     if (state.open) toggle(false);
   }, true);
 })();

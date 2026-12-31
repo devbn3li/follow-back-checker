@@ -138,6 +138,8 @@ function panel(page) {
     page, el, button, row,
     show: () => el('.fab').click(),
     handles: async () => (await el('.results > .list .handle').allTextContents()).map((s) => s.replace(/[@↗]/g, '')),
+    // An entry of the More menu.
+    more: async (name) => { await button('More').click(); await button(name).click(); },
     toast: (text) => el('.toast').filter({ hasText: text }).waitFor(),
     confirm: () => el('.modal .btn.primary').click(),
     // The two taps of a row's action button.

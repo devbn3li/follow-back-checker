@@ -72,7 +72,7 @@ const paths = (S) => S.posts.map((x) => x.path);
     await p.tapTwice('locked', 'Follow back');
     await p.toast('Follow request sent to @locked');
     assert.deepEqual(paths(S), ['/api/v1/friendships/create/1/']);
-    await p.button('Pending (1)').click();
+    await p.more('Pending (1)');
     assert.deepEqual(await p.handles(), ['locked']);
   });
 }
@@ -86,6 +86,7 @@ const paths = (S) => S.posts.map((x) => x.path);
       await search.fill(u);
       await p.page.getByRole('checkbox', { name: 'Select @' + u }).check();
     }
+    await p.button('Filters').click();
     await p.page.getByRole('checkbox', { name: 'Show protected' }).check();
     await search.fill('nb005');
     assert.equal(await p.page.getByRole('checkbox', { name: 'Select @nb005' }).isDisabled(), true);

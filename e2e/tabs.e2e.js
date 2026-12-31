@@ -56,7 +56,8 @@ const { user, users, instagram, checked, scenario } = require('./harness.js');
     await a.page.bringToFront();
     await a.row('a').getByRole('button', { name: 'Protect', exact: true }).click();
     await b.page.bringToFront();
-    await b.button('Protected (1)').waitFor();
-    assert.deepEqual(await b.handles(), []);
+    await t.until(async () => !(await b.handles()).length, 'the row to go');
+    await b.more('Protected (1)');
+    await b.el('.prot .handle').filter({ hasText: '@a' }).waitFor();
   });
 }
