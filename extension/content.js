@@ -1215,7 +1215,7 @@
       ui.status.textContent = state.uid ? t('statusNotChecked') : t('statusLogin');
       ui.results.hidden = true;
       ui.empty.hidden = false;
-      ui.empty.textContent = state.uid ? t('emptyClick') : t('emptyLogin');
+      ui.empty.textContent = state.uid ? t('emptyClick') + ' ' + t('emptyRestore') : t('emptyLogin');
       return;
     }
     ui.me.textContent = snap.me ? '@' + snap.me : '';

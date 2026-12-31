@@ -30,6 +30,16 @@ The app is a single screen with Instagram's website inside it and the checker in
 2. Turn on **Developer mode**, click **Load unpacked**, pick the `extension/` folder.
 3. Open instagram.com and click **Follow check** at the bottom right, or the extension's toolbar icon. Drag the button to put it anywhere; Settings can hide it and leave only the toolbar icon.
 
+#### Updating from 1.13 or older
+
+The extension now has a fixed id, so its data stays with it whichever folder it is loaded from. Getting that id is a one-time change, and Chrome treats the result as a new extension with empty storage. **Before updating**:
+
+1. In the old version, open Settings in the panel and tap **Back up**. If there is no such button, update to [v1.0.27](../../releases/tag/v1.0.27) in the same folder first.
+2. Unpack the new version into a **new folder** and load it with **Load unpacked**. Turn the old one off, but do not remove it yet.
+3. Reload instagram.com, open Settings, tap **Restore** and pick the file. Once your history is there, remove the old one.
+
+Later updates need none of this.
+
 ## What the panel does
 
 - **Check now** fetches your following list, then your followers, 200 per request with a 1 to 3 second pause between requests. A couple of thousand accounts take about a minute.

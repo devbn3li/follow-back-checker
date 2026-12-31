@@ -36,3 +36,9 @@ test('the badge follows the stored number and is drawn again at startup', () => 
   on.installed();
   assert.deepEqual(texts, ['3', '99+', '', '']);
 });
+
+test('the manifest key pins the extension id', () => {
+  // Chrome: the first 128 bits of the key's SHA-256, written with the letters a to p. Another id means empty storage.
+  const hash = require('node:crypto').createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex');
+  assert.equal([...hash.slice(0, 32)].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join(''), 'alchckihegmkjpdknpnenpncgdhmajdg');
+});

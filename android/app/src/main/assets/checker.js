@@ -1,5 +1,5 @@
-/* Follow Back Checker 1.13.0. Built from extension/ by scripts/build.js; do not edit by hand. https://github.com/devbn3li/follow-back-checker */
-if (typeof window !== 'undefined') window.FBC_VERSION = '1.13.0';
+/* Follow Back Checker 1.14.0. Built from extension/ by scripts/build.js; do not edit by hand. https://github.com/devbn3li/follow-back-checker */
+if (typeof window !== 'undefined') window.FBC_VERSION = '1.14.0';
 // Panel styles. Injected into a shadow root by content.js, so Instagram's own CSS cannot leak in
 // and a strict page CSP cannot block them (they go in through a constructed stylesheet).
 var FBC_CSS = `
@@ -1148,6 +1148,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
     statusNotChecked: 'Not checked yet for this account.',
     statusLogin: 'Log in to Instagram first.',
     emptyClick: 'Click Check now. A couple of thousand accounts take about a minute.',
+    emptyRestore: 'Have a backup? Restore it from Settings (the gear above).',
     emptyLogin: 'Log in to Instagram in this tab and the panel picks up that account.',
     lastCheck: 'Last check {when}',
     ledger: (v) => `You follow ${v.nf} ${plural(v.nfRaw, 'account')}. ${v.nw} ${v.nwRaw === 1 ? 'follows' : 'follow'} you.`,
@@ -1488,6 +1489,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
     statusNotChecked: 'لسه ماتعملش فحص للحساب ده.',
     statusLogin: 'سجّل دخول إنستجرام الأول.',
     emptyClick: 'دوس "افحص دلوقتي". حساب فيه ألف أو اتنين بياخد حوالي دقيقة.',
+    emptyRestore: 'معاك نسخة احتياطية؟ استرجعها من الإعدادات (الترس اللي فوق).',
     emptyLogin: 'سجّل دخول إنستجرام في التاب ده واللوحة هتتعرف على الحساب.',
     lastCheck: 'آخر فحص {when}',
     ledger: (v) => `بتتابع ${v.nf} حساب. بيتابعك ${v.nw}.`,
@@ -3039,7 +3041,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
       ui.status.textContent = state.uid ? t('statusNotChecked') : t('statusLogin');
       ui.results.hidden = true;
       ui.empty.hidden = false;
-      ui.empty.textContent = state.uid ? t('emptyClick') : t('emptyLogin');
+      ui.empty.textContent = state.uid ? t('emptyClick') + ' ' + t('emptyRestore') : t('emptyLogin');
       return;
     }
     ui.me.textContent = snap.me ? '@' + snap.me : '';

@@ -52,6 +52,8 @@ jobs:
           generate_release_notes: true
           body: |
             Script version ${{ env.SCRIPT_VERSION }}
+
+            **Desktop extension 1.13 or older: back up first** (Settings, Back up). From 1.14 the extension has a fixed id, and Chrome treats that one change as a new extension with empty storage. [Steps in the README](https://github.com/devbn3li/follow-back-checker#updating-from-113-or-older).
           files: |
             FollowCheck-*.apk
             follow-back-checker-extension-*.zip
