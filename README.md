@@ -85,14 +85,15 @@ npm run build   # dist/checker.js, dist/follow-back-checker.user.js, dist/bookma
 
 Layout:
 
-- `extension/` is the source of truth: `core.js` (pure logic), `i18n.js` (strings), `styles.js` (CSS), `content.js` (panel and requests), `background.js`, `manifest.json`.
-- `scripts/build.js` concatenates the sources into one file for the other hosts. Built files are committed; CI fails if they are stale.
+- `src/panel/` is the panel, one file per area (`03-requests.js`, `05-build.js`, `13-actions.js`, ...). The files share one scope, so any of them can call the others. The build joins them in the order of their numbers into `extension/content.js`; edit them there, not in the joined file.
+- `extension/` holds the rest of the sources: `core.js` (pure logic), `i18n.js` (strings), `styles.js` (CSS), `background.js`, `manifest.json`. It loads unpacked as it is.
+- `scripts/build.js` joins the panel, then concatenates the sources into one file for the other hosts. Built files are committed; CI fails if they are stale.
 - `android/` is the app (Kotlin, one activity with a WebView). CI builds it; a `v*` tag builds a signed release and attaches the APK.
 - `web/index.html` is the offline export reader. The build copies `core.js` into it between its `core:begin` / `core:end` markers, so it reads the export exactly like the panel and needs nothing from the network.
 - `tests/` run with Node's built-in test runner and need nothing installed.
 - `e2e/` loads the real extension (and the built bundle, as the userscript and the app run it) in Chromium. `harness.js` answers every request in place of Instagram, so no account is involved, and a request that leaves the mock fails the test. CI runs both on every push.
 
-If Instagram changes its site, the endpoints and headers are in the `API` constant at the top of `extension/content.js`.
+If Instagram changes its site, the endpoints and headers are in the `API` constant in `src/panel/01-setup.js`.
 
 ### Releasing
 
