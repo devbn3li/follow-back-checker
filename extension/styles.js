@@ -198,13 +198,14 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 
 /* Phones and the Android app: full-width panel, bigger targets, no resize grip. */
 .icon.gear { font-size: 18px; }
-.settings { margin: 0 16px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 8px; font-size: 13px; }
+.settings { flex: none; max-height: 60vh; overflow: auto; margin: 0 16px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 8px; font-size: 13px; }
 .settings .stitle { font-weight: 600; }
 .settings .chk { color: var(--fg); align-items: flex-start; }
 .settings .chk input { margin-top: 2px; flex: none; }
 .update { margin: 0 16px 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--fg); font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .update .updtext { flex: 1 1 160px; }
 .update.resume { margin: 0; }
+.update.health { background: var(--danger-soft); }
 :host(.mobile) .fabwrap { right: 12px; bottom: 76px; max-width: calc(100vw - 24px); }
 :host(.mobile) .grip { display: none; }
 :host(.mobile) .drawer { width: 100vw; }

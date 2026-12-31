@@ -817,3 +817,44 @@ test('what is left of an automatic unfollow drops protected, gone and stale entr
   assert.deepEqual(core.queueRows(null, notback, {}, DAY), []);
   assert.deepEqual(core.queueRows({ us: 'x', at: 0 }, notback, {}, DAY), []);
 });
+
+// --- health: noticing that Instagram changed something
+test('health: one proof or two doubts break a part, a good answer mends it', () => {
+  let h = core.healthFrom(null, '1');
+  h = core.healthNote(h, 'relationship', 'shape', false, 5, {});
+  assert.deepEqual(core.brokenParts(h), []);
+  h = core.healthNote(h, 'relationship', 'missing', false, 9, {});
+  assert.deepEqual(core.brokenParts(h), ['relationship']);
+  assert.equal(h.parts.relationship.since, 5);
+  assert.deepEqual(core.brokenParts(core.healthNote(h, 'relationship', '', false, 10)), []);
+  assert.deepEqual(core.brokenParts(core.healthNote(core.healthFrom(null, '1'), 'following', 'shape', true, 5, {})), ['following']);
+  assert.equal(core.healthNote(h, 'following', '', false, 10), h, 'nothing learned, nothing to save');
+});
+
+test('health: another version starts clean, and damaged records are dropped', () => {
+  const h = core.healthNote(core.healthFrom(null, '1'), 'unfollow', 'missing', true, 5, { status: 404 });
+  assert.deepEqual(core.healthFrom(JSON.parse(JSON.stringify(h)), '1'), h);
+  assert.deepEqual(core.brokenParts(core.healthFrom(h, '2')), []);
+  assert.deepEqual(core.healthFrom({ version: '1', parts: { nope: { n: 5 }, follow: { n: 'x' } }, recent: [null, { part: 'nope' }] }, '1'), { version: '1', hide: '', parts: {}, recent: [] });
+});
+
+test('health report: status and known field names, never an unknown name or a value', () => {
+  const data = { users: [{ username: 'some.person' }], some_person: 1, 12345: 2, message: 'secret text' };
+  const h = core.healthNote(core.healthFrom(null, '1.15.0'), 'followers', 'shape', true, Date.UTC(2026, 11, 31), { status: 200, data });
+  const text = core.healthReport(h, { host: 'extension', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/140.1.2.3 Safari' }, Date.UTC(2026, 11, 31));
+  assert.match(text, /Follow Back Checker 1\.15\.0 \(extension\)\nBrowser: Chromium 140\nDate: 2026-12-31/);
+  assert.match(text, /- followers: shape, since 2026-12-31/);
+  assert.match(text, /HTTP 200 shape \[message,users,\+2 other\]/);
+  for (const s of ['person', '12345', 'secret', 'Windows']) assert.ok(!text.includes(s), s);
+  let many = core.healthFrom(null, '1');
+  for (let i = 0; i < 40; i++) many = core.healthNote(many, 'follow', 'refused', false, i, {});
+  assert.equal(many.recent.length, 12);
+});
+
+test('health: the shapes this version reads', () => {
+  const S = core.SHAPES;
+  assert.ok(S.list({ users: [] }) && S.list({ users: [raw('a')] }) && S.list({ users: [{ username: 'a', id: '4' }] }));
+  assert.ok(!S.list({ accounts: [] }) && !S.list(null) && !S.list({ users: [{ name: 'a' }] }) && !S.list({ users: [{ username: 'a' }] }));
+  assert.ok(S.account({ user: { follower_count: 0, following_count: 0 } }) && !S.account({ user: {} }));
+  assert.ok(S.relationship({ following: false, followed_by: true }) && !S.relationship({ following: true }));
+});

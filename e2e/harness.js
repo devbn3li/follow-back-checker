@@ -27,6 +27,7 @@ function instagram(init) {
     refuse: 0,         // an HTTP status for every API request
     noAnswer: [],      // ids whose friendships/show fails
     restUnfollow: 'ok', // 'ok' | 'missing' (the old route is gone) | 'blocked'
+    change: null,      // (method, path) => an answer in place of the usual one, for a change on Instagram's side
     log: [], posts: [], strays: [],
   }, init);
 }
@@ -38,6 +39,8 @@ function answer(S, method, url, body) {
   }
   S.log.push(method + ' ' + p);
   if (method === 'POST') S.posts.push({ path: p, body });
+  const changed = S.change && S.change(method, p);
+  if (changed) return json(changed.data || {}, changed.status);
   if (S.refuse) return json({ message: 'refused' }, S.refuse);
   const show = (id) => ({ following: S.following.some((r) => r.pk === id), followed_by: S.followers.some((r) => r.pk === id), outgoing_request: S.requested.includes(id) });
   const drop = (id) => { S.following = S.following.filter((r) => r.pk !== id); };
@@ -90,7 +93,9 @@ async function launch(S, opts) {
     let sw = null;
     if (o.host === 'extension') {
       sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
-      // The update check runs in the service worker, out of the mock's reach, so it is marked as done today.
+      // The update check runs in the service worker, out of the mock's reach: it is marked as done today, and one
+      // that runs anyway is only counted.
+      await sw.evaluate(() => { self.asked = 0; self.fetch = () => { self.asked++; return Promise.reject(new Error('no network in tests')); }; });
       const ui = Object.assign({ lang: 'en', speed: 'fast', upd: { at: Date.now(), seen: '', rel: null } }, o.ui);
       await sw.evaluate((data) => chrome.storage.local.set(data), Object.assign({ 'fbc.ui': ui }, o.storage));
     }
@@ -98,6 +103,7 @@ async function launch(S, opts) {
       ctx, S,
       get: (key) => sw.evaluate((k) => chrome.storage.local.get(k).then((r) => r[k]), key),
       set: (data) => sw.evaluate((d) => chrome.storage.local.set(d), data),
+      updateLookups: () => sw.evaluate(() => self.asked),
       badge: () => sw.evaluate(() => chrome.action.getBadgeText({})),
       // A tab on the mock with the panel open.
       open: async (closed) => {

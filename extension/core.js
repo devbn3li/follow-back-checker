@@ -18,7 +18,7 @@
     if (!name) return null;
     return {
       u: name,
-      id: u.pk != null ? String(u.pk) : u.pk_id != null ? String(u.pk_id) : '',
+      id: u.pk != null ? String(u.pk) : u.pk_id != null ? String(u.pk_id) : u.id != null ? String(u.id) : '',
       name: typeof u.full_name === 'string' ? u.full_name : '',
       priv: !!u.is_private,
       ver: !!u.is_verified,
@@ -831,6 +831,67 @@
     return [...new Set(queue.us)].map((u) => by.get(u)).filter((r) => r && r.id && !(white && white[r.u]));
   }
 
+  // --- health: which of Instagram's requests stopped working the way this version expects.
+  // health = { version, hide, parts: { part: { n, since, code } }, recent: [{ at, part, route, status, code, keys }] }
+  // Only what says "changed" is recorded: rate limits, logins, network and server errors pass by themselves.
+  const HEALTH_PARTS = ['account', 'following', 'followers', 'relationship', 'profile', 'unfollow', 'follow', 'cancel'];
+  const HEALTH_CODES = ['missing', 'refused', 'unreadable', 'shape', 'empty', 'tokens', 'ignored'];
+  const HEALTH_BROKEN = 2, HEALTH_RECENT = 12;
+  // A stored record, or a fresh one when another version wrote it: the new version may be the fix.
+  function healthFrom(raw, version) {
+    const h = raw && typeof raw === 'object' && raw.version === version ? raw : {};
+    const parts = {};
+    for (const k of HEALTH_PARTS) {
+      const x = h.parts && h.parts[k];
+      if (x && x.n > 0 && typeof x.since === 'number' && HEALTH_CODES.includes(x.code)) parts[k] = { n: x.n, since: x.since, code: x.code };
+    }
+    return { version, hide: typeof h.hide === 'string' ? h.hide : '', parts, recent: Array.isArray(h.recent) ? h.recent.filter((r) => r && HEALTH_PARTS.includes(r.part)).slice(-HEALTH_RECENT) : [] };
+  }
+  // One answer. code '' means it was as expected. sure: a single one is proof (the answer was about your own
+  // account); otherwise it takes two in a row, since one account can be odd by itself. d: { route, status, data }.
+  function healthNote(h, part, code, sure, now, d) {
+    const parts = Object.assign({}, h.parts), old = parts[part];
+    if (!code) {
+      if (!old) return h;
+      delete parts[part];
+      return Object.assign({}, h, { parts });
+    }
+    parts[part] = { n: (old ? old.n : 0) + (sure ? HEALTH_BROKEN : 1), since: old ? old.since : now, code };
+    const x = d || {};
+    return Object.assign({}, h, { parts, recent: h.recent.concat([{ at: now, part, route: x.route || part, status: x.status || 0, code, keys: knownKeys(x.data) }]).slice(-HEALTH_RECENT) });
+  }
+  const brokenParts = (h) => HEALTH_PARTS.filter((k) => h.parts[k] && h.parts[k].n >= HEALTH_BROKEN);
+  // The field names of an answer say what changed, but a name we do not know could be anything, even a username,
+  // so those are only counted.
+  const KNOWN_KEYS = new Set(['users', 'user', 'data', 'status', 'message', 'errors', 'error', 'error_type', 'errorSummary', 'spam', 'items', 'edges', 'page_info', 'next_max_id', 'has_more', 'big_list', 'page_size', 'friendship_status', 'following', 'followed_by', 'outgoing_request', 'incoming_request', 'is_private', 'follower_count', 'following_count', 'username', 'extensions', 'xdt_api__v1__friendships__destroy__target_user_id']);
+  function knownKeys(data) {
+    if (Array.isArray(data)) return '[array]';
+    if (!data || typeof data !== 'object') return data == null ? '' : typeof data;
+    const all = Object.keys(data), known = all.filter((k) => KNOWN_KEYS.has(k)).sort();
+    return known.concat(all.length > known.length ? ['+' + (all.length - known.length) + ' other'] : []).join(',');
+  }
+  // What the user may send. No usernames, ids, counts, message texts or tokens go in.
+  function healthReport(h, env, now) {
+    const ua = String(env.ua || ''), chrome = /Chrome\/(\d+)/.exec(ua), fox = /Firefox\/(\d+)/.exec(ua);
+    const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+    const lines = ['Follow Back Checker ' + (h.version || '?') + ' (' + env.host + ')',
+      'Browser: ' + (chrome ? 'Chromium ' + chrome[1] : fox ? 'Firefox ' + fox[1] : 'other') + (/Android/.test(ua) ? ', Android' : ''),
+      'Date: ' + day(now), '', 'Not working:'];
+    const bad = brokenParts(h);
+    for (const k of bad) lines.push('- ' + k + ': ' + h.parts[k].code + ', since ' + day(h.parts[k].since));
+    if (!bad.length) lines.push('- nothing noticed');
+    if (h.recent.length) lines.push('', 'Recent unexpected answers:');
+    for (const r of h.recent) lines.push('- ' + day(r.at) + ' ' + r.part + '/' + r.route + ' HTTP ' + r.status + ' ' + r.code + (r.keys ? ' [' + r.keys + ']' : ''));
+    return lines.join('\n');
+  }
+  // The shapes this version reads.
+  const SHAPES = {
+    list: (j) => !!j && Array.isArray(j.users) && (!j.users.length || j.users.some((u) => { const r = normalizeUser(u); return r && r.id; })),
+    account: (j) => !!(j && j.user && typeof j.user.follower_count === 'number' && typeof j.user.following_count === 'number'),
+    relationship: (j) => !!j && typeof j.following === 'boolean' && typeof j.followed_by === 'boolean',
+    search: (j) => !!j && Array.isArray(j.users),
+  };
+
   // --- backup: everything kept for one logged-in account, in one JSON file.
   const BACKUP = { app: 'follow-back-checker', v: 1 };
   function buildBackup(b) {
@@ -900,5 +961,5 @@
     return out;
   }
 
-  return { unseenLost, queueRows, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
+  return { healthFrom, healthNote, brokenParts, knownKeys, healthReport, SHAPES, unseenLost, queueRows, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
 });

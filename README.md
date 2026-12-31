@@ -65,7 +65,8 @@ Later updates need none of this.
 - **Several tabs**: one tab at a time runs a check or an action, and the others pick up what it saved.
 - **Checks by itself**: with the setting on (on by default in the Android app, off in the extension), the panel starts a check when it loads on a logged-in page and the last check is older than three days, paced like a manual one, once per page load and never during a pause Instagram asked for. The button at the bottom shows the result until you open the panel.
 - **Reminder** (Android app): a notification after a week without a check, at most once a week. Tapping it opens the app, which then checks by itself. The switch in Settings turns it off.
-- **Update notice**: once a day the panel asks GitHub for the latest release and shows a banner with a download button when it is newer than what is running: the APK in the app, the extension zip in the browser. Nothing else is sent.
+- **When Instagram changes something**: an answer without the shape this version reads stops the check instead of being taken for an empty list, so the saved lists and history stay as they were. A notice names what is not working and looks for an update. Settings has a read-only test, and a report to copy or open as a GitHub issue: you see all of it first, it holds no usernames, ids, counts or tokens, and nothing is sent by itself.
+- **Update notice**: once a day, and when a request newly stops working, the panel asks GitHub for the latest release and shows a banner with a download button when it is newer than what is running: the APK in the app, the extension zip in the browser. Nothing else is sent.
 - Several Instagram accounts in one browser are kept apart; the panel follows whoever is logged in.
 
 ## Keep it safe

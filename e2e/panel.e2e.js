@@ -71,6 +71,19 @@ const { root, user, users, instagram, checked, scenario } = require('./harness.j
   });
 }
 
+{
+  const S = instagram({ following: [user('stranger', 1)] });
+  scenario(test, 'on a phone-sized screen every setting and the report can be reached', S, () => ({ storage: checked(S) }), async (t) => {
+    const p = await t.open();
+    await p.page.setViewportSize({ width: 380, height: 640 });
+    await p.button('Settings').click();
+    const reach = async (b) => { await b.scrollIntoViewIfNeeded(); const r = await b.boundingBox(); assert.ok(r && r.y >= 0 && r.y + r.height <= 640, await b.textContent()); };
+    for (const name of ['Import export file', 'Restore', 'Test Instagram access']) await reach(p.button(name));
+    await p.button('Problem report').click();
+    for (const name of ['Copy report', 'Open a GitHub issue']) await reach(p.button(name));
+  });
+}
+
 // The other hosts run the built bundle inside the page.
 const bundle = '<script>' + fs.readFileSync(path.join(root, 'dist', 'checker.js'), 'utf8').replace(/<\/script/gi, '<\\/script') + '</script>';
 const firstCheck = async (p) => {

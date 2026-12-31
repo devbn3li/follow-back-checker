@@ -13,7 +13,7 @@ const { user, users, instagram, checked, scenario } = require('./harness.js');
     await t.until(() => S.posts.length === 1, 'the first unfollow');
     await b.page.bringToFront();
     await b.el('.resume').filter({ hasText: 'Another Instagram tab is working' }).waitFor();
-    assert.ok(!(await b.handles()).includes('nb000'), 'the other tab sees the change');
+    await t.until(async () => !(await b.handles()).includes('nb000'), 'the other tab to see the change');
     await b.button('Check now').click();
     await b.toast('Another Instagram tab');
     await b.row('nb009').getByRole('button', { name: 'Protect', exact: true }).click();

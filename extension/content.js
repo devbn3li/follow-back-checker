@@ -15,7 +15,7 @@
   const CORE = window.FBC_CORE, I18N = window.FBC_I18N;
   if (!CORE || !I18N) return;
   window.__fbcLoaded = true;
-  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, unseenLost, queueRows } = CORE;
+  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, unseenLost, queueRows, healthFrom, healthNote, brokenParts, healthReport, SHAPES } = CORE;
   const CSS = typeof FBC_CSS === 'string' ? FBC_CSS : '';
   const HOST = typeof window.FBC_HOST === 'string' ? window.FBC_HOST : 'extension';
   const MOBILE = HOST === 'android' || (window.innerWidth < 700 && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent));
@@ -89,6 +89,7 @@
   class Cancelled extends Error { constructor() { super('Cancelled'); this.name = 'Cancelled'; } }
   class RateLimited extends Error { constructor(m) { super(m); this.name = 'RateLimited'; } }
   class AuthError extends Error { constructor(m) { super(m); this.name = 'AuthError'; } }
+  class Changed extends Error { constructor() { super(t('errChanged')); this.name = 'Changed'; } }
   class NotFound extends Error { constructor(m) { super(m); this.name = 'NotFound'; } }
   function sleep(ms, ctl) {
     return new Promise((resolve, reject) => {
@@ -208,7 +209,7 @@
         if (!quiet) toast(t('otherTabBusy'));
         return undefined;
       });
-    } finally { working = false; }
+    } finally { working = false; showHealth(); }
   }
   // Everything is stored per Instagram account, keyed by the logged-in user id.
   const acctStoreKey = (uid) => 'fbc.acct.' + uid;
@@ -233,8 +234,27 @@
   const COUNTS = { max: 60, cap: 3000, ttlMs: 14 * 86400000 };
   const HIST_CAPS = { points: 400, events: 3000 };
 
+  // --- what Instagram's answers say about this version (see health in core.js)
+  const HEALTH_KEY = 'fbc.health';
+  let health = healthFrom(null, SCRIPT_VERSION), healthSaved = health;
+  function noteHealth(part, code, sure, d) { health = healthNote(health, part, code, sure, Date.now(), d); }
+  // A follow, unfollow or cancel that every route turned down. A login page or a server error says nothing.
+  function noteAction(part, route, status, data) {
+    if (status !== 401 && status !== 403 && status < 500) noteHealth(part, status === 404 ? 'missing' : 'refused', false, { route, status, data });
+  }
+
   // --- Instagram requests
-  async function igGet(path) {
+  // check: { part, valid, own }. valid: the shape this version reads; an answer without it is a change on
+  // Instagram's side, never an empty result. own: asked about your own account, so a 404 is not a missing account.
+  const ASK = {
+    me: { part: 'account', valid: SHAPES.account, own: true }, account: { part: 'account', valid: SHAPES.account },
+    following: { part: 'following', valid: SHAPES.list, own: true }, followers: { part: 'followers', valid: SHAPES.list, own: true },
+    rel: { part: 'relationship', valid: SHAPES.relationship }, relKnown: { part: 'relationship', valid: SHAPES.relationship, own: true },
+    search: { part: 'profile', valid: SHAPES.search },
+  };
+  async function igGet(path, check) {
+    const c = check || {};
+    const odd = (code, status, data) => { if (c.part) noteHealth(c.part, code, !!c.own, { status, data }); };
     const headers = { 'x-ig-app-id': API.appId, 'x-asbd-id': API.asbdId, 'x-requested-with': 'XMLHttpRequest', accept: '*/*' };
     const csrf = cookie('csrftoken');
     if (csrf) headers['x-csrftoken'] = csrf;
@@ -243,16 +263,22 @@
     try { res = await fetch(location.origin + path, { headers, credentials: 'include' }); }
     catch (e) { throw new Error(t('errNetwork')); }
     if (res.status === 429) throw new RateLimited(t('errSlow'));
+    if (res.status === 404 && c.own) { odd('missing', 404); throw new Changed(); }
     if (res.status === 404) throw new NotFound(t('errHttp', { s: 404, m: '' }));
     if (res.status === 401 || res.status === 403) throw new AuthError(t('errRefused', { s: res.status }));
     const type = res.headers.get('content-type') || '';
     if (!type.includes('json')) throw new AuthError(t('errLoggedOut'));
     let j;
-    try { j = await res.json(); } catch (e) { throw new Error(t('errUnreadable')); }
+    try { j = await res.json(); } catch (e) { odd('unreadable', res.status); throw new Error(t('errUnreadable')); }
     const msg = j && typeof j.message === 'string' ? j.message : '';
     if (/wait a few minutes|rate limit/i.test(msg)) throw new RateLimited(t('errSlow'));
     if (/login_required|checkpoint_required|challenge_required/i.test(msg)) throw new AuthError(t('errWantsLogin', { m: msg }));
-    if (!res.ok) throw new Error(t('errHttp', { s: res.status, m: msg ? ': ' + msg : '' }));
+    if (!res.ok) {
+      if (res.status < 500 && c.part) noteHealth(c.part, 'refused', false, { status: res.status, data: j });
+      throw new Error(t('errHttp', { s: res.status, m: msg ? ': ' + msg : '' }));
+    }
+    if (c.valid && !c.valid(j)) { odd('shape', res.status, j); throw new Changed(); }
+    if (c.part) noteHealth(c.part, '');
     return j;
   }
   // One full pass over a list. Returns the accounts plus how many came back twice, which is the
@@ -264,7 +290,7 @@
     for (;;) {
       if (ctl.cancelled) throw new Cancelled();
       let j;
-      try { j = await igGet(API[kind](userId, maxId, o.pageSize, o.order)); }
+      try { j = await igGet(API[kind](userId, maxId, o.pageSize, o.order), ASK[kind]); }
       catch (e) {
         if (e instanceof RateLimited && retries < PACE.rateLimitRetries) {
           retries++;
@@ -297,7 +323,7 @@
     prog({ phase: 'info' });
     let totals = { following: null, followers: null, me: '' };
     try {
-      const info = await igGet(API.info(userId));
+      const info = await igGet(API.info(userId), ASK.me);
       const u = info && info.user;
       if (u) totals = { following: typeof u.following_count === 'number' ? u.following_count : null, followers: typeof u.follower_count === 'number' ? u.follower_count : null, me: typeof u.username === 'string' ? u.username : '' };
     } catch (e) {
@@ -323,6 +349,8 @@
         catch (e) { if (e instanceof AuthError || e instanceof RateLimited || e instanceof Cancelled) throw e; }
         if (second) second.users.forEach((rec, u) => { if (!list.has(u)) list.set(u, rec); });
       }
+      // Nobody at all, while Instagram counts several: the list moved or was cut, it is not empty.
+      if (!list.size && total >= 5) { noteHealth(kind, 'empty', true, { status: 200 }); throw new Changed(); }
       return list;
     };
     await sleep(PACE.minDelayMs, ctl);
@@ -337,24 +365,36 @@
     const known = renameSnap(prev, renamesBetween(prev, { at: 1, following: [...following.values()], followers: [...followers.values()] }));
     const answers = new Map();
     let throttled = false;
+    // A 404 means the account is gone only while the same request still works for an account known to be there.
+    let showWorks = null;
+    const showIsThere = async () => {
+      if (showWorks !== null) return showWorks;
+      showWorks = false;
+      const there = [...following.values(), ...followers.values()].find((r) => r.id);
+      if (!there) return false;
+      await sleep(PACE.minDelayMs + Math.random() * PACE.jitterMs, ctl);
+      try { await igGet(API.friendship(there.id), ASK.relKnown); showWorks = true; }
+      catch (e) { if (e instanceof AuthError) throw e; if (e instanceof RateLimited) throttled = true; }
+      return showWorks;
+    };
     const wasMutual = (u) => known.following.some((x) => x.u === u) && known.followers.some((x) => x.u === u);
     const missing = missingRows(known, following, followers, incomplete).filter((r) => r.id).slice(0, MISSING_MAX);
     for (const [i, rec] of missing.entries()) {
       if (ctl.cancelled) throw new Cancelled();
       prog({ phase: 'verify', n: i + 1, total: missing.length });
-      const ask = async (path) => {
-        try { return await igGet(path); } catch (e) {
+      const ask = async (path, check, trusted) => {
+        try { return await igGet(path, check); } catch (e) {
           if (e instanceof AuthError) throw e;
           if (e instanceof RateLimited) throttled = true;
-          return e instanceof NotFound ? 'gone' : null;
+          return e instanceof NotFound && await trusted() ? 'gone' : null;
         }
       };
-      let a = await ask(API.friendship(rec.id));
+      let a = await ask(API.friendship(rec.id), ASK.rel, showIsThere);
       // Gone from both lists at once is how a deactivated account looks, and the follow itself survives that.
       // Its own page settles it.
       if (!throttled && a !== 'gone' && !(a && a.following === false && a.followed_by === false) && !following.has(rec.u) && !followers.has(rec.u) && wasMutual(rec.u)) {
         await sleep(PACE.minDelayMs + Math.random() * PACE.jitterMs, ctl);
-        if (await ask(API.info(rec.id)) === 'gone') a = 'gone';
+        if (await ask(API.info(rec.id), ASK.account, () => totals.followers !== null) === 'gone') a = 'gone';
       }
       if (a) answers.set(rec.u, a);
       if (throttled) break;
@@ -371,7 +411,7 @@
         if (ctl.cancelled) throw new Cancelled();
         prog({ phase: 'verify', n: ++i, total: fans.length });
         try {
-          const st = await igGet(API.friendship(rec.id));
+          const st = await igGet(API.friendship(rec.id), ASK.rel);
           if (st && st.following === true) following.set(rec.u, rec);
         } catch (e) {
           if (e instanceof AuthError) throw e;
@@ -623,8 +663,23 @@
     ui.backupFile = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restoreBackup() });
     ui.backupBtn = h('button', { class: 'btn small', type: 'button', onclick: () => saveBackup() });
     ui.restoreBtn = h('button', { class: 'btn small', type: 'button', onclick: () => pickFile(ui.backupFile) });
+    // Instagram changed something: the notice, a read-only test, and the report, shown before it is copied.
+    ui.healthText = h('span', { class: 'updtext' });
+    ui.healthShow = h('button', { class: 'btn small primary', type: 'button', onclick: () => openReport() });
+    ui.healthHide = h('button', { class: 'btn small', type: 'button', onclick: () => { health = Object.assign({}, health, { hide: brokenParts(health).join() }); showHealth(); } });
+    ui.health = h('div', { class: 'update health', role: 'alert', hidden: true }, ui.healthText, ui.healthShow, ui.healthHide);
+    ui.testHint = h('div', { class: 'hint' });
+    ui.testBtn = h('button', { class: 'btn small', type: 'button', onclick: () => testAccess() });
+    ui.reportBtn = h('button', { class: 'btn small', type: 'button', onclick: () => openReport() });
+    ui.testStatus = h('div', { class: 'hint', role: 'status', hidden: true });
+    ui.reportHint = h('div', { class: 'hint' });
+    ui.reportText = h('textarea', { class: 'field area', rows: '9', readonly: true, spellcheck: 'false' });
+    ui.reportCopy = h('button', { class: 'btn small primary', type: 'button', onclick: () => copyText(ui.reportText.value, t('reportCopied')) });
+    ui.reportIssue = h('button', { class: 'btn small', type: 'button', onclick: () => openLink(ISSUES + '?title=' + encodeURIComponent('Not working: ' + (brokenParts(health).join(', ') || 'please describe')) + '&body=' + encodeURIComponent('```\n' + ui.reportText.value + '\n```\n')) });
+    ui.reportClose = h('button', { class: 'btn small', type: 'button', onclick: () => { ui.report.hidden = true; } });
+    ui.report = h('div', { class: 'settings report', hidden: true }, ui.reportHint, ui.reportText, h('div', { class: 'toolbar' }, ui.reportCopy, ui.reportIssue, ui.reportClose));
     ui.picStatus = h('div', { class: 'hint', hidden: true });
-    ui.settings = h('div', { class: 'settings', hidden: true }, ui.settingsTitle, h('label', { class: 'chk' }, ui.autoCheck, ui.autoCheckText), ui.reminderWrap, h('label', { class: 'chk' }, ui.speedText, ui.speedSel), ui.speedHint, ui.showFabWrap, ui.fabHint, ui.datesHint, h('div', { class: 'toolbar' }, ui.datesImport, ui.datesFile), ui.datesStatus, ui.backupHint, h('div', { class: 'toolbar' }, ui.backupBtn, ui.restoreBtn, ui.backupFile), ui.picStatus);
+    ui.settings = h('div', { class: 'settings', hidden: true }, ui.settingsTitle, h('label', { class: 'chk' }, ui.autoCheck, ui.autoCheckText), ui.reminderWrap, h('label', { class: 'chk' }, ui.speedText, ui.speedSel), ui.speedHint, ui.showFabWrap, ui.fabHint, ui.datesHint, h('div', { class: 'toolbar' }, ui.datesImport, ui.datesFile), ui.datesStatus, ui.backupHint, h('div', { class: 'toolbar' }, ui.backupBtn, ui.restoreBtn, ui.backupFile), ui.testHint, h('div', { class: 'toolbar' }, ui.testBtn, ui.reportBtn), ui.testStatus, ui.picStatus);
     // Update notice: shown when GitHub's latest release is newer than what runs here.
     ui.updText = h('span', { class: 'updtext' });
     ui.updGet = h('button', { class: 'btn small primary', type: 'button', onclick: () => openUpdate() });
@@ -648,6 +703,8 @@
       h('header', { class: 'head' }, h('div', { class: 'headl' }, h('span', { class: 'title' }, 'Follow Back Checker'), ui.me), h('div', { class: 'headr' }, ui.settingsBtn, ui.langBtn, ui.close)),
       h('div', { class: 'controls' }, ui.check, ui.cancel, ui.status),
       ui.settings,
+      ui.health,
+      ui.report,
       ui.update,
       ui.progress,
       ui.error,
@@ -725,6 +782,15 @@
     ui.resumeGo.textContent = t('resumeGo');
     ui.resumeDrop.textContent = t('resumeDrop');
     ui.datesImport.textContent = t('datesImport');
+    ui.healthShow.textContent = ui.reportBtn.textContent = t('reportShow');
+    ui.healthHide.textContent = t('hide');
+    ui.testHint.textContent = t('testHint');
+    ui.testBtn.textContent = t('testBtn');
+    ui.reportHint.textContent = t('reportHint');
+    ui.reportCopy.textContent = t('reportCopy');
+    ui.reportIssue.textContent = t('reportIssue');
+    ui.reportClose.textContent = t('close');
+    drawHealth();
     ui.backupHint.textContent = t('backupHint');
     ui.backupBtn.textContent = t('backupBtn');
     ui.restoreBtn.textContent = t('restoreBtn');
@@ -1810,8 +1876,10 @@
   function copyList() {
     const names = currentUsernames();
     if (!names.length) { toast(t('toastNothing')); return; }
-    const text = names.join('\n');
-    const ok = () => toast(t('toastCopied', { n: num(names.length), nRaw: names.length }));
+    copyText(names.join('\n'), t('toastCopied', { n: num(names.length), nRaw: names.length }));
+  }
+  function copyText(text, said) {
+    const ok = () => toast(said);
     const fallback = () => {
       const ta = document.createElement('textarea');
       ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.left = '-9999px';
@@ -1999,6 +2067,12 @@
   }
   // A closed panel is only marked, and redrawn when it opens.
   function showStored() { if (state.open) applySnapshot(); else state.stale = true; }
+  async function loadHealth() {
+    const r = await storageGet([HEALTH_KEY]);
+    if (health !== healthSaved) return; // this tab learned something meanwhile and will save it
+    health = healthSaved = healthFrom(r[HEALTH_KEY], SCRIPT_VERSION);
+    drawHealth();
+  }
   // Another tab saved something. Several saves come together, so they are answered once.
   const changed = new Set();
   let changedTimer = 0;
@@ -2009,6 +2083,7 @@
     changedTimer = setTimeout(async () => {
       const got = new Set(changed);
       changed.clear();
+      if (got.has(HEALTH_KEY)) await loadHealth();
       if (got.has(UI_KEY)) { const r = await storageGet([UI_KEY]); if (r[UI_KEY]) applyPrefs(r[UI_KEY]); }
       if (!state.uid || !accountKeys(state.uid).some((k) => got.has(k))) return;
       await refreshAccount(working); // while this tab works, only it writes the rest
@@ -2039,7 +2114,9 @@
   async function fetchRelationship(username) {
     let firstError = null;
     try {
-      return await relFromProfileInfo(username);
+      const rel = await relFromProfileInfo(username);
+      noteHealth('profile', '');
+      return rel;
     } catch (e) {
       if (e instanceof AuthError || e instanceof RateLimited) throw e;
       firstError = e;
@@ -2065,12 +2142,12 @@
     return relFromFriendship(id);
   }
   async function relFromFriendship(id) {
-    const st = await igGet(API.friendship(encodeURIComponent(id)));
+    const st = await igGet(API.friendship(encodeURIComponent(id)), ASK.rel);
     if (!st || typeof st.followed_by !== 'boolean') throw new Error('friendship status unavailable');
     return { id, self: isMe(id), followsYou: !!st.followed_by, youFollow: !!st.following, youRequested: !!st.outgoing_request, theyRequested: !!st.incoming_request };
   }
   async function relFromSearch(username) {
-    const j = await igGet('/api/v1/web/search/topsearch/?context=blended&query=' + encodeURIComponent(username) + '&include_reel=false');
+    const j = await igGet('/api/v1/web/search/topsearch/?context=blended&query=' + encodeURIComponent(username) + '&include_reel=false', ASK.search);
     const hits = j && Array.isArray(j.users) ? j.users : [];
     const hit = hits.map((x) => x && x.user).find((u) => u && typeof u.username === 'string' && u.username.toLowerCase() === username);
     if (!hit || hit.pk == null) throw new Error('search did not return this profile');
@@ -2132,7 +2209,9 @@
       if (seq !== relSeq) return; // moved to another page meanwhile
       relCache.set(key, { at: Date.now(), rel });
       renderRel(username, rel, null);
+      showHealth();
     } catch (e) {
+      showHealth();
       if (seq !== relSeq) return;
       const reason = e && e.message ? e.message : String(e);
       try { console.warn('[Follow Back Checker] live check failed for @' + username + ': ' + reason); } catch (e2) { /* ignore */ }
@@ -2208,9 +2287,10 @@
     let verdict = judgeAction(a.status, a.data);
     if (verdict === 'blocked') throw new ActionBlocked('blocked');
     if (verdict !== 'ok') {
+      const rest = a;
       // The GraphQL mutation the current web client runs from its own Unfollow button.
       const tokens = await webSessionTokens();
-      if (!tokens) throw new Error('session tokens not found');
+      if (!tokens) { if (rest.status < 500) noteHealth('unfollow', 'tokens', false, { route: 'rest', status: rest.status, data: rest.data }); throw new Error('session tokens not found'); }
       const params = {
         av: cookie('ds_user_id'), __d: 'www', __user: '0', __a: '1', __comet_req: '7',
         fb_dtsg: tokens.fbDtsg, jazoest: jazoest(tokens.fbDtsg), lsd: tokens.lsd,
@@ -2222,21 +2302,22 @@
       a = await postForm('/api/graphql', Object.assign({}, base, { 'x-fb-friendly-name': ACT.friendlyName, 'x-fb-lsd': tokens.lsd }), params);
       verdict = judgeAction(a.status, a.data);
       if (verdict === 'blocked') throw new ActionBlocked('blocked');
-      if (verdict !== 'ok') throw new Error('HTTP ' + a.status);
+      if (verdict !== 'ok') { noteAction('unfollow', 'graphql', a.status, a.data); throw new Error('HTTP ' + a.status); }
     }
     let confirmed = findFollowing(a.data, 0) === false;
     let st = null;
-    try { st = await igGet(API.friendship(encodeURIComponent(r.id))); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
-    if (st && st.following === true) throw new Error(t('unfollowStill'));
+    try { st = await igGet(API.friendship(encodeURIComponent(r.id)), ASK.rel); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
+    if (st && st.following === true) { noteHealth('unfollow', 'ignored', false, { status: a.status, data: a.data }); throw new Error(t('unfollowStill')); }
     if (st && typeof st.following === 'boolean') confirmed = true;
     if (!confirmed) throw new Error(t('unfollowUnconfirmed'));
+    noteHealth('unfollow', '');
   }
   // One friendships/show request right before an action, so a days-old list cannot cause a wrong one.
   // Resolves to the verdict; anything but 'go' has already been explained to the user and applied to the lists.
   async function preflight(kind, r) {
     if (!r.id) throw new Error('no account id');
     let st = null;
-    try { st = await igGet(API.friendship(encodeURIComponent(r.id))); } catch (e) { if (e instanceof AuthError || e instanceof RateLimited) throw e; st = null; }
+    try { st = await igGet(API.friendship(encodeURIComponent(r.id)), ASK.rel); } catch (e) { if (e instanceof AuthError || e instanceof RateLimited) throw e; st = null; }
     const v = preCheck(kind, st);
     if (v === 'go') return v;
     if (v === 'follows_you') { recordFollower(r, true); toast(t('preFollowsYou', { u: r.u })); }
@@ -2299,10 +2380,11 @@
       a = await postForm('/web/friendships/' + encodeURIComponent(r.id) + '/follow/', base, {});
       verdict = judgeAction(a.status, a.data);
       if (verdict === 'blocked') throw new ActionBlocked('blocked');
-      if (verdict !== 'ok') throw new Error('HTTP ' + a.status);
+      if (verdict !== 'ok') { noteAction('follow', 'web', a.status, a.data); throw new Error('HTTP ' + a.status); }
     }
+    noteHealth('follow', '');
     let st = null;
-    try { st = await igGet(API.friendship(encodeURIComponent(r.id))); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
+    try { st = await igGet(API.friendship(encodeURIComponent(r.id)), ASK.rel); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
     if (st && st.following === true) return 'following';
     if (st && st.outgoing_request === true) return 'requested';
     const fs = a.data && a.data.friendship_status;
@@ -2575,7 +2657,7 @@
     try {
       for (const r of todo) {
         if (ctl.cancelled) break;
-        const j = await igGet(API.info(encodeURIComponent(r.id)));
+        const j = await igGet(API.info(encodeURIComponent(r.id)), ASK.account);
         const u = j && j.user;
         if (u && typeof u.follower_count === 'number' && typeof u.following_count === 'number') {
           state.counts[r.u] = { fw: u.follower_count, fg: u.following_count, at: Date.now() };
@@ -2597,6 +2679,7 @@
       saveCounts();
       ui.countsBtn.textContent = t('loadCounts');
       renderList();
+      showHealth();
     }
   }
   function saveCounts() {
@@ -2609,9 +2692,10 @@
     const a = await postForm('/api/v1/friendships/destroy/' + encodeURIComponent(r.id) + '/', base, { container_module: 'profile', user_id: r.id });
     const verdict = judgeAction(a.status, a.data);
     if (verdict === 'blocked') throw new ActionBlocked('blocked');
-    if (verdict !== 'ok') throw new Error('HTTP ' + a.status);
+    if (verdict !== 'ok') { noteAction('cancel', 'rest', a.status, a.data); throw new Error('HTTP ' + a.status); }
+    noteHealth('cancel', '');
     let st = null;
-    try { st = await igGet(API.friendship(encodeURIComponent(r.id))); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
+    try { st = await igGet(API.friendship(encodeURIComponent(r.id)), ASK.rel); } catch (e) { if (e instanceof AuthError) throw e; st = null; }
     if (st && (st.outgoing_request === true || st.following === true)) throw new Error(t('unfollowStill'));
     const fs = a.data && a.data.friendship_status;
     if (!st && !(fs && fs.outgoing_request === false)) throw new Error(t('unfollowUnconfirmed'));
@@ -2755,6 +2839,53 @@
     state.dates = applyDateEvents(state.dates, events);
     updateDatesStatus();
   }
+  // --- the health notice, the test and the report
+  const ISSUES = 'https://github.com/devbn3li/follow-back-checker/issues/new';
+  const partNames = (parts) => parts.map((k) => t('part_' + k)).join(lang === 'ar' ? '، ' : ', ');
+  function drawHealth() {
+    const bad = brokenParts(health);
+    ui.health.hidden = !bad.length || health.hide === bad.join();
+    if (bad.length) ui.healthText.textContent = t('healthBad', { what: partNames(bad) });
+  }
+  // After each piece of work: saves what was learned, and looks for an update when something newly stopped working.
+  function showHealth() {
+    if (health === healthSaved) { drawHealth(); return; }
+    const before = brokenParts(healthSaved), news = brokenParts(health).some((k) => !before.includes(k));
+    healthSaved = health;
+    storageSet({ [HEALTH_KEY]: health });
+    drawHealth();
+    if (news) { state.upd = Object.assign({}, state.upd, { at: 0 }); checkForUpdate(); }
+  }
+  function openReport() {
+    ui.reportText.value = healthReport(health, { host: RUNTIME, ua: navigator.userAgent }, Date.now());
+    ui.report.hidden = false;
+    ui.settings.hidden = true; // both together do not fit a phone
+  }
+  // Four reads, the same a check makes. Nothing is followed, unfollowed or saved but the outcome.
+  function testAccess() {
+    if (!state.uid) { toast(t('statusLogin')); return; }
+    const say = (text) => { ui.testStatus.textContent = text; ui.testStatus.hidden = false; };
+    return withWork(async () => {
+      const uid = state.uid, bad = [];
+      let someone = '', totals = {};
+      ui.testBtn.disabled = true;
+      say(t('testRunning'));
+      try {
+        const list = async (kind) => { const j = await igGet(API[kind](uid, '', 12), ASK[kind]); const r = j.users.map(normalizeUser).find((x) => x && x.id); if (r) someone = r.id; else if (totals[kind] >= 5) { noteHealth(kind, 'empty', true, { status: 200 }); throw new Changed(); } };
+        const steps = [['account', async () => { const j = await igGet(API.info(uid), ASK.me); totals = { following: j.user.following_count, followers: j.user.follower_count }; }], ['following', () => list('following')], ['followers', () => list('followers')],
+          ['relationship', () => (someone ? igGet(API.friendship(someone), ASK.relKnown) : null)]];
+        for (const [part, run] of steps) {
+          try { await run(); } catch (e) {
+            if (e instanceof RateLimited || e instanceof AuthError) throw e;
+            bad.push(part);
+          }
+          await sleep(PACE.minDelayMs);
+        }
+        say(bad.length ? t('testBad', { what: partNames(bad) }) : t('testOk'));
+      } catch (e) { say(e && e.message ? e.message : t('errGeneric')); }
+      finally { ui.testBtn.disabled = false; }
+    });
+  }
   // App builds before 1.0.26 ignore file inputs, so say that instead of doing nothing.
   function pickFile(input) {
     const app = hostApp();
@@ -2895,10 +3026,12 @@
   }
   function openUpdate() {
     const rel = state.upd && state.upd.rel;
-    if (!rel || !rel.get) return;
+    if (rel && rel.get) openLink(rel.get);
+  }
+  function openLink(url) {
     const app = hostApp();
-    if (app && typeof app.openExternal === 'function') { try { if (app.openExternal(rel.get)) return; } catch (e) { /* fall through */ } }
-    const a = h('a', { href: rel.get, target: '_blank', rel: 'noopener noreferrer' });
+    if (app && typeof app.openExternal === 'function') { try { if (app.openExternal(url)) return; } catch (e) { /* fall through */ } }
+    const a = h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' });
     root.append(a);
     a.click();
     a.remove();
@@ -2915,6 +3048,7 @@
   build();
   mount();
   setInterval(mount, 3000); // Instagram re-renders a lot; keep the host attached
+  loadHealth();
   loadAccount(cookie('ds_user_id'));
   setInterval(watchAccount, 1000);
   watchProfile();
