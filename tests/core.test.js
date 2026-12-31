@@ -800,3 +800,20 @@ test('a restore cannot win back quota, and the newer count wins', () => {
   assert.deepEqual(core.mergeActions({ times: [NOW - 2, NOW - 1], pausedUntil: 5 }, { times: [NOW - 3, NOW - 1, NOW - 2 * DAY], pausedUntil: 9, warned: true }, NOW), { times: [NOW - 3, NOW - 2, NOW - 1], pausedUntil: 9, warned: true });
   assert.deepEqual(core.mergeCounts({ a: { at: 2 }, b: { at: 1 } }, { a: { at: 1 }, b: { at: 3 }, c: { at: 1 } }), { a: { at: 2 }, b: { at: 3 }, c: { at: 1 } });
 });
+
+test('the badge counts who left since the panel was open and did not come back', () => {
+  const ev = (at, type, u) => ({ at, type, u });
+  const events = [ev(1, 'lost', 'old'), ev(5, 'lost', 'a'), ev(6, 'lost', 'b'), ev(7, 'gained', 'b'), ev(8, 'lost', 'a'), ev(9, 'you_unfollowed', 'c'), ev(9, 'deactivated', 'd')];
+  assert.equal(core.unseenLost(events, 1), 1);
+  assert.equal(core.unseenLost(events, 9), 0);
+  assert.equal(core.unseenLost(null, 0), 0);
+});
+
+test('what is left of an automatic unfollow drops protected, gone and stale entries', () => {
+  const DAY = 86400000, notback = [acc('a', '1'), acc('b', '2'), acc('c', '3'), acc('noid', '')];
+  const us = ['c', 'gone', 'a', 'b', 'a', 'noid'];
+  assert.deepEqual(core.queueRows({ us, at: 0 }, notback, { b: 1 }, DAY).map((r) => r.u), ['c', 'a']);
+  assert.deepEqual(core.queueRows({ us, at: 0 }, notback, {}, 8 * DAY), []);
+  assert.deepEqual(core.queueRows(null, notback, {}, DAY), []);
+  assert.deepEqual(core.queueRows({ us: 'x', at: 0 }, notback, {}, DAY), []);
+});

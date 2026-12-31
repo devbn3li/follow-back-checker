@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Follow Back Checker",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "description": "One click on instagram.com: who you follow that doesn't follow you back, using your own logged-in session. Nothing leaves the browser.",
   "permissions": ["storage", "unlimitedStorage", "activeTab"],
-  "action": { "default_title": "Follow Back Checker (opens on instagram.com)" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }, "default_title": "Follow Back Checker (opens on instagram.com)" },
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     {

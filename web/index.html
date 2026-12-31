@@ -1009,6 +1009,24 @@ html { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area
     return out;
   }
 
+  // Accounts that unfollowed you after since and have not come back: the number on the toolbar icon.
+  function unseenLost(events, since) {
+    const lost = new Set();
+    for (const e of validEvents(events)) {
+      if (e.at <= since) continue;
+      if (e.type === 'lost') lost.add(e.u); else if (e.type === 'gained' || e.type === 'reactivated') lost.delete(e.u);
+    }
+    return lost.size;
+  }
+  // What is left of an interrupted automatic unfollow, in its order: only accounts still in "don't follow you
+  // back" and not protected since. A queue older than a week is forgotten.
+  const QUEUE_TTL_MS = 7 * 86400000;
+  function queueRows(queue, notback, white, now) {
+    if (!queue || !Array.isArray(queue.us) || !(now - queue.at < QUEUE_TTL_MS)) return [];
+    const by = new Map((notback || []).map((r) => [r.u, r]));
+    return [...new Set(queue.us)].map((u) => by.get(u)).filter((r) => r && r.id && !(white && white[r.u]));
+  }
+
   // --- backup: everything kept for one logged-in account, in one JSON file.
   const BACKUP = { app: 'follow-back-checker', v: 1 };
   function buildBackup(b) {
@@ -1078,7 +1096,7 @@ html { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area
     return out;
   }
 
-  return { renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
+  return { unseenLost, queueRows, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
 });
 /* core:end */
 </script>

@@ -15,7 +15,7 @@
   const CORE = window.FBC_CORE, I18N = window.FBC_I18N;
   if (!CORE || !I18N) return;
   window.__fbcLoaded = true;
-  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts } = CORE;
+  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, unseenLost, queueRows } = CORE;
   const CSS = typeof FBC_CSS === 'string' ? FBC_CSS : '';
   const HOST = typeof window.FBC_HOST === 'string' ? window.FBC_HOST : 'extension';
   const MOBILE = HOST === 'android' || (window.innerWidth < 700 && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent));
@@ -219,7 +219,10 @@
   const logStoreKey = (uid) => 'fbc.log.' + uid;
   const pendStoreKey = (uid) => 'fbc.pending.' + uid;
   const datesStoreKey = (uid) => 'fbc.dates.' + uid;
-  const accountKeys = (uid) => [acctStoreKey(uid), doneStoreKey(uid), histStoreKey(uid), whiteStoreKey(uid), actStoreKey(uid), logStoreKey(uid), pendStoreKey(uid), datesStoreKey(uid), COUNTS_KEY];
+  const batchStoreKey = (uid) => 'fbc.batch.' + uid; // what is left of an automatic unfollow: { us, at }
+  const seenStoreKey = (uid) => 'fbc.seen.' + uid;   // when the panel was last open
+  const BADGE_KEY = 'fbc.badge'; // the number on the toolbar icon, drawn by background.js
+  const accountKeys = (uid) => [batchStoreKey(uid), seenStoreKey(uid), acctStoreKey(uid), doneStoreKey(uid), histStoreKey(uid), whiteStoreKey(uid), actStoreKey(uid), logStoreKey(uid), pendStoreKey(uid), datesStoreKey(uid), COUNTS_KEY];
   // Automatic check: when the last one is older than this, a few seconds after the page loads.
   const AUTO = { maxAgeMs: 3 * 86400000, delayMs: 4000 };
   // Update notice: GitHub's latest release, asked at most once a day.
@@ -415,7 +418,7 @@
     changes: { label: 'tileHistory', title: 'titleHistory', empty: '' },
   };
   const freshActions = () => ({ times: [], pausedUntil: 0, warned: false });
-  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, stale: false, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
+  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, queue: null, seenAt: 0, selecting: false, picked: new Set(), stale: false, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
   const live = { following: 0, followers: 0 };
   const ui = {};
   // Small preferences, remembered across visits: language, panel width, and the pause after Instagram asks us to slow down.
@@ -568,7 +571,14 @@
     ui.batchCount = h('select', { class: 'field sel' }, [25, 50, 100].map((n) => h('option', { value: String(n) }, String(n))));
     ui.batchCount.value = '50';
     ui.batchBtn = h('button', { class: 'btn small', type: 'button', onclick: () => startBatch() });
-    ui.batchWrap = h('span', { class: 'batch', hidden: true }, ui.batchBtn, ui.batchCount);
+    ui.pickAll = h('button', { class: 'btn small', type: 'button', hidden: true, onclick: () => pickShown() });
+    ui.pickBtn = h('button', { class: 'btn small', type: 'button', onclick: () => setSelecting(!state.selecting) });
+    ui.batchWrap = h('span', { class: 'batch', hidden: true }, ui.batchBtn, ui.batchCount, ui.pickAll, ui.pickBtn);
+    ui.resumeText = h('span', { class: 'updtext' });
+    ui.resumeGo = h('button', { class: 'btn small primary', type: 'button', onclick: () => startBatch(true) });
+    ui.resumeDrop = h('button', { class: 'btn small', type: 'button', onclick: () => saveQueue([]) });
+    ui.resume = h('div', { class: 'update resume', hidden: true }, ui.resumeText, ui.resumeGo, ui.resumeDrop);
+    ui.more = h('div', { class: 'more', hidden: true });
     ui.batchStatus = h('div', { class: 'hint', role: 'status', hidden: true });
     ui.toolbar = h('div', { class: 'toolbar' }, ui.search, ui.hideDoneWrap, ui.showProtectedWrap, ui.onlyLeftWrap, ui.kindFilter, ui.sortSel, ui.countsBtn, ui.batchWrap, ui.evFilter, ui.copy, ui.download, ui.protectedBtn, ui.pendingBtn, ui.logBtn, ui.share);
     ui.listTitle = h('div', { class: 'listtitle' });
@@ -623,7 +633,7 @@
     ui.list = h('div', { class: 'list' });
     ui.empty = h('div', { class: 'empty', hidden: true });
     ui.notice = h('div', { class: 'notice', hidden: true });
-    ui.results = h('div', { class: 'results', hidden: true }, ui.ledger, ui.notice, ui.tiles, ui.toolbar, ui.batchStatus, ui.listTitle, ui.chart, ui.prot, ui.pend, ui.list);
+    ui.results = h('div', { class: 'results', hidden: true }, ui.ledger, ui.notice, ui.resume, ui.tiles, ui.toolbar, ui.batchStatus, ui.listTitle, ui.chart, ui.prot, ui.pend, ui.list, ui.more);
     ui.toast = h('div', { class: 'toast', role: 'status', hidden: true });
     ui.modalTitle = h('div', { class: 'mtitle' });
     ui.modalText = h('div', { class: 'mtext' });
@@ -711,6 +721,9 @@
     ui.batchCount.title = t('batchCountTitle');
     ui.batchCount.setAttribute('aria-label', t('batchCountTitle'));
     labelBatch();
+    ui.pickAll.textContent = t('pickAll');
+    ui.resumeGo.textContent = t('resumeGo');
+    ui.resumeDrop.textContent = t('resumeDrop');
     ui.datesImport.textContent = t('datesImport');
     ui.backupHint.textContent = t('backupHint');
     ui.backupBtn.textContent = t('backupBtn');
@@ -1146,6 +1159,22 @@
     if (open && !state.running) ui.fab.textContent = t('fab'); // the result shown after an automatic check has been seen
     ui.drawer.hidden = !open;
     ui.fabwrap.hidden = open;
+    markSeen();
+  }
+  // The toolbar icon counts who unfollowed you since the panel was last open. Only the extension has one.
+  let badge = -1;
+  function updateBadge() {
+    if (RUNTIME !== 'extension') return;
+    const n = state.open || !state.uid || !state.hist ? 0 : unseenLost(state.hist.events, state.seenAt);
+    if (n === badge) return;
+    badge = n;
+    storageSet({ [BADGE_KEY]: n });
+  }
+  function markSeen() {
+    if (RUNTIME !== 'extension' || !state.uid) return;
+    state.seenAt = Date.now();
+    storageSet({ [seenStoreKey(state.uid)]: state.seenAt });
+    updateBadge();
   }
   let toastTimer = 0;
   function toast(msg) {
@@ -1211,6 +1240,7 @@
   function applyTiles() {
     const L = state.lists;
     if (!L || !state.snap) return;
+    updateResume();
     const nf = state.snap.following.length, nw = state.snap.followers.length;
     const protectedN = L.notback.filter((r) => isProtected(r.u)).length;
     const shown = L.notback.length - protectedN;
@@ -1367,7 +1397,12 @@
   }
   function rowNode(r, withCheck) {
     const row = h('div', { class: 'row' + (withCheck && isDone(r.u) ? ' done' : '') });
-    if (withCheck) {
+    const picking = withCheck && state.selecting && state.tab === 'notback';
+    if (picking) {
+      const cb = h('input', { type: 'checkbox', checked: state.picked.has(r.u), disabled: !r.id || isProtected(r.u), 'aria-label': t('pickOne', { u: r.u }) });
+      cb.addEventListener('change', () => { if (cb.checked) state.picked.add(r.u); else state.picked.delete(r.u); labelBatch(); });
+      row.append(h('label', { class: 'chk' }, cb));
+    } else if (withCheck) {
       const cb = h('input', { type: 'checkbox', checked: isDone(r.u), 'aria-label': t('markHandled', { u: r.u }) });
       cb.addEventListener('change', () => {
         setDone(r.u, cb.checked);
@@ -1432,6 +1467,7 @@
         pb.classList.toggle('on', now);
         pb.textContent = now ? t('protectedLabel') : t('protect');
         applyTiles();
+        if (picking) { state.picked.delete(r.u); renderList(); return; }
         if (state.tab === 'notback' && now && !state.showProtected) { row.remove(); if (!ui.list.children.length) renderList(); }
       });
       acts.append(pb);
@@ -1483,17 +1519,39 @@
     if ((state.tab === 'notback' || state.tab === 'fans') && state.onlyLeft) rows = rows.filter((r) => state.left.has(r.u));
     if (state.hideDone) rows = rows.filter((r) => !isDone(r.u));
     if (state.kind !== 'all') rows = rows.filter((r) => matchesKind(r, state.kind));
-    return sortRows(rows, state.sort, state.counts, (u) => sinceOf(state.dates, state.tab === 'fans' ? 'followers' : 'following', u));
+    return sorted(rows);
+  }
+  const sorted = (rows) => sortRows(rows, state.sort, state.counts, (u) => sinceOf(state.dates, state.tab === 'fans' ? 'followers' : 'following', u));
+  // Long lists are drawn a chunk at a time: the next one when the end of the list comes near. Drawing the same
+  // list again (after an action) draws as many rows as before, so the scroll position holds.
+  const CHUNK = 100;
+  const feed = { box: null, items: [], make: null, i: 0, key: '' };
+  let moreWatch = null; // made once the panel exists: it watches inside the panel's own scrolling box
+  function fillRows(box, items, make) {
+    const key = [state.uid, state.tab, state.q, state.kind, state.sort, state.evFilter].join('|');
+    const keep = feed.key === key ? feed.i : 0;
+    if (!moreWatch && typeof IntersectionObserver === 'function') moreWatch = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) drawMore(CHUNK); }, { root: ui.body, rootMargin: '600px' });
+    Object.assign(feed, { box, items, make, i: 0, key });
+    box.replaceChildren();
+    drawMore(Math.max(CHUNK, keep));
+  }
+  function drawMore(n) {
+    const end = moreWatch ? Math.min(feed.i + n, feed.items.length) : feed.items.length;
+    const part = document.createDocumentFragment();
+    while (feed.i < end) part.append(feed.make(feed.items[feed.i++]));
+    feed.box.append(part);
+    ui.more.hidden = feed.i >= feed.items.length;
+    // Observed again each time: the observer only reports a change, and the end may still be in view.
+    if (moreWatch) { moreWatch.unobserve(ui.more); if (!ui.more.hidden) moreWatch.observe(ui.more); }
   }
   function renderProtected() {
     ui.listTitle.textContent = t('protectedTitle');
     const names = Object.keys(state.white).sort();
-    ui.protList.replaceChildren();
-    for (const u of names) {
+    fillRows(ui.protList, names, (u) => {
       const row = rowNode(lookupRecord(u) || { u, name: '', priv: false, ver: false, pic: '' }, false);
       actsOf(row).append(h('button', { class: 'verify', type: 'button', onclick: () => { setProtected(u, false); applyTiles(); renderList(); } }, t('remove')));
-      ui.protList.append(row);
-    }
+      return row;
+    });
     ui.protList.hidden = names.length === 0;
     ui.protEmpty.hidden = names.length !== 0;
     ui.protEmpty.textContent = t('protectedEmpty');
@@ -1502,15 +1560,15 @@
   function renderPending() {
     const rows = visible(state.pending);
     ui.listTitle.textContent = t('pendingTitle') + (state.pending.length ? ' · ' + num(state.pending.length) : '');
-    for (const p of rows) {
+    fillRows(ui.list, rows, (p) => {
       const rec = Object.assign({ u: p.u, name: '', priv: true, ver: false, pic: '' }, lookupRecord(p.u) || {}, p);
       const row = rowNode(rec, false);
       row.append(h('span', { class: 'chip' }, t('pendingChip', { d: fmtMD(p.ts) })));
       const sb = h('button', { class: 'verify', type: 'button', title: t('stillPendingTitle') }, t('stillPending'));
       sb.addEventListener('click', () => checkPendingRow(p, row, sb));
       actsOf(row).append(sb, armedButton('unf', t('cancelReq'), t('cancelTitle'), (btn) => cancelRow(p, row, btn)));
-      ui.list.append(row);
-    }
+      return row;
+    });
     ui.list.hidden = rows.length === 0;
     ui.empty.hidden = rows.length !== 0;
     if (!rows.length) ui.empty.textContent = state.pending.length ? t('noMatch', { q: state.q.trim() }) : t('pendingEmpty');
@@ -1519,13 +1577,13 @@
   function renderActions() {
     const rows = visible(state.log).slice().reverse();
     ui.listTitle.textContent = t('logTitle') + (state.log.length ? ' · ' + num(state.log.length) : '');
-    for (const e of rows) {
+    fillRows(ui.list, rows, (e) => {
       const row = rowNode(Object.assign({ u: e.u, name: e.name, priv: e.priv, ver: false, pic: e.pic || '', id: e.id }, lookupRecord(e.u) || {}, { id: e.id || (lookupRecord(e.u) || {}).id || '' }), false);
       row.append(h('span', { class: 'chip ' + (e.type === 'unfollow' || e.type === 'cancel' ? 'warn' : 'good') }, t(ACT_KEY[e.type] || 'actFollow', { d: fmtWhen(e.at) })));
       if (e.undone) row.append(h('span', { class: 'chip muted' }, t('undone', { d: fmtWhen(e.undone) })));
       else if (UNDO[e.type]) actsOf(row).append(armedButton('unf undo', t('undo'), t('undoTitle'), (btn) => undoRow(e, row, btn)));
-      ui.list.append(row);
-    }
+      return row;
+    });
     ui.list.hidden = rows.length === 0;
     ui.empty.hidden = rows.length !== 0;
     if (!rows.length) ui.empty.textContent = state.log.length ? t('noMatch', { q: state.q.trim() }) : t('logEmpty');
@@ -1546,7 +1604,9 @@
   function renderList() {
     for (const el of ui.tiles.children) el.setAttribute('aria-selected', String(el.dataset.tab === state.tab));
     ui.list.replaceChildren();
+    ui.more.hidden = true;
     if (!state.lists) return;
+    labelBatch();
     const history = state.tab === 'changes', prot = state.tab === 'protected', pend = state.tab === 'pending', acts = state.tab === 'actions';
     const side = prot || pend || acts;
     ui.chart.hidden = !history;
@@ -1580,7 +1640,7 @@
       + (handled ? ' · ' + t('handled', { n: num(handled) }) : '')
       + (protectedN ? ' · ' + t('nProtected', { n: num(protectedN) }) : '')
       + (quota && state.actions.times.length ? ' · ' + t('actionsQuota', { h: num(quota.hourLeft), d: num(quota.dayLeft) }) : '');
-    for (const r of rows) ui.list.append(rowNode(r, true));
+    fillRows(ui.list, rows, (r) => rowNode(r, true));
     ui.list.hidden = rows.length === 0;
     ui.empty.hidden = rows.length !== 0;
     if (!rows.length) {
@@ -1621,6 +1681,7 @@
       : t('titleHistory');
     const groups = groupEvents(filteredEvents());
     let total = 0;
+    const items = []; // a heading per check, then its events
     for (const g of groups) {
       total += g.events.length;
       const parts = [];
@@ -1631,14 +1692,15 @@
       if (g.deactivated) parts.push(t('histDeactivated', { n: num(g.deactivated) }));
       if (g.reactivated) parts.push(t('histReactivated', { n: num(g.reactivated) }));
       if (g.renamed) parts.push(t('histRenamed', { n: num(g.renamed) }));
-      ui.list.append(h('div', { class: 'group' }, fmtDT(g.at) + ' · ' + parts.join(' · ')));
-      for (const e of g.events) {
-        const row = rowNode({ u: e.u, name: e.name, priv: e.priv }, false);
-        const ev = EV[e.type] || { key: 'evUnknown', cls: '' };
-        row.append(h('span', { class: 'chip ' + ev.cls }, t(ev.key, { u: e.from || '' })));
-        ui.list.append(row);
-      }
+      items.push({ head: fmtDT(g.at) + ' · ' + parts.join(' · ') }, ...g.events);
     }
+    fillRows(ui.list, items, (e) => {
+      if (e.head) return h('div', { class: 'group' }, e.head);
+      const row = rowNode({ u: e.u, name: e.name, priv: e.priv }, false);
+      const ev = EV[e.type] || { key: 'evUnknown', cls: '' };
+      row.append(h('span', { class: 'chip ' + ev.cls }, t(ev.key, { u: e.from || '' })));
+      return row;
+    });
     ui.list.hidden = total === 0;
     ui.empty.hidden = total !== 0;
     if (!total) {
@@ -1794,6 +1856,7 @@
       state.snap = snap;
       noteDates(events, snap.at);
       await storageSet({ [acctStoreKey(uid)]: { last: snap, prev: slimSnap(state.prev) }, [histStoreKey(uid)]: state.hist, [datesStoreKey(uid)]: state.dates });
+      updateBadge();
       state.tab = 'notback';
       applySnapshot();
       toast(t('toastChecked', { a: num(snap.following.length), b: num(snap.followers.length) }));
@@ -1822,7 +1885,9 @@
     state.counts = renameKeys(state.counts, map);
     state.log = renameRows(state.log, map);
     state.pending = renameRows(state.pending, map);
-    storageSet({ [whiteStoreKey(uid)]: state.white, [doneStoreKey(uid)]: state.done, [logStoreKey(uid)]: state.log, [pendStoreKey(uid)]: state.pending, [COUNTS_KEY]: state.counts });
+    state.picked = new Set([...state.picked].map((u) => map.get(u) || u));
+    if (state.queue) state.queue = { us: state.queue.us.map((u) => map.get(u) || u), at: state.queue.at };
+    storageSet({ [batchStoreKey(uid)]: state.queue, [whiteStoreKey(uid)]: state.white, [doneStoreKey(uid)]: state.done, [logStoreKey(uid)]: state.log, [pendStoreKey(uid)]: state.pending, [COUNTS_KEY]: state.counts });
   }
   function cancelCheck() { if (state.ctl) state.ctl.cancelled = true; }
 
@@ -1851,12 +1916,12 @@
   async function loadAccount(uid) {
     const seq = ++loadSeq;
     state.uid = uid;
-    state.snap = null; state.prev = null; state.done = {}; state.white = {}; state.actions = freshActions(); state.lists = null; state.hist = null; state.log = []; state.pending = []; state.dates = null;
+    state.snap = null; state.prev = null; state.done = {}; state.white = {}; state.actions = freshActions(); state.lists = null; state.hist = null; state.log = []; state.pending = []; state.dates = null; state.queue = null; state.seenAt = 0; state.selecting = false; state.picked.clear();
     state.tab = 'notback';
     updateProtectedBtn();
     updateSideBtns();
     applySnapshot();
-    if (!uid) return;
+    if (!uid) { updateBadge(); return; }
     const r = await storageGet(accountKeys(uid).concat(['fbc', 'fbcDone']));
     if (seq !== loadSeq) return; // another account took over while loading
     if (!r[acctStoreKey(uid)] && r.fbc && typeof r.fbc === 'object') {
@@ -1910,6 +1975,11 @@
       storageSet({ [datesStoreKey(uid)]: state.dates });
     }
     updateDatesStatus();
+    const q = r[batchStoreKey(uid)];
+    state.queue = q && Array.isArray(q.us) ? q : null;
+    state.seenAt = Math.max(state.seenAt, Number(r[seenStoreKey(uid)]) || 0);
+    if (!state.seenAt) markSeen(); // the first time: what happened before is not news
+    updateBadge();
   }
   // Reads the account again because another tab may have saved it. Redraws nothing; showStored() does.
   async function refreshAccount(marksOnly) {
@@ -2348,39 +2418,82 @@
   }
   function labelBatch() {
     const b = state.batch;
-    ui.batchBtn.textContent = b ? t('batchStop', { a: num(b.done), b: num(b.total) }) : t('batchStart');
+    ui.batchBtn.textContent = b ? t('batchStop', { a: num(b.done), b: num(b.total) }) : state.selecting ? t('batchPicked', { n: num(pickedRows().length) }) : t('batchStart');
+    ui.batchCount.hidden = state.selecting && !b;
+    ui.pickBtn.hidden = !!b;
+    ui.pickAll.hidden = !!b || !state.selecting;
+    ui.pickBtn.textContent = t(state.selecting ? 'pickCancel' : 'pickStart');
     ui.batchBtn.classList.toggle('arm', !!b);
     ui.batchCount.disabled = !!b;
   }
+  // Accounts picked by hand; a search or a filter hides rows without dropping them.
+  const pickedRows = () => (state.lists ? sorted(state.lists.notback.filter((r) => state.picked.has(r.u) && r.id && !isProtected(r.u))) : []);
+  function setSelecting(on) { state.selecting = on; state.picked.clear(); renderList(); }
+  function pickShown() {
+    for (const r of listRows()) if (r.id && !isProtected(r.u)) state.picked.add(r.u);
+    renderList();
+  }
+  // What is left of an automatic unfollow is saved before every account, so closing the page loses nothing.
+  function saveQueue(us) {
+    state.queue = us.length ? { us, at: Date.now() } : null;
+    if (state.uid) storageSet({ [batchStoreKey(state.uid)]: state.queue });
+    updateResume();
+  }
+  const queuedRows = () => (state.lists ? queueRows(state.queue, state.lists.notback, state.white, Date.now()) : []);
+  async function otherTabWorking() {
+    if (working || !(navigator.locks && typeof navigator.locks.query === 'function')) return false;
+    try { return (await navigator.locks.query()).held.some((l) => l.name === WORK_LOCK) && !working; } catch (e) { return false; }
+  }
+  // Offers to continue, or says that another tab is on it.
+  let resumeTimer = 0, resumeSeq = 0;
+  async function updateResume() {
+    const seq = ++resumeSeq;
+    clearTimeout(resumeTimer);
+    if (state.batch || !queuedRows().length) { ui.resume.hidden = true; return; }
+    const busy = await otherTabWorking();
+    if (seq !== resumeSeq) return;
+    const n = queuedRows().length;
+    ui.resume.hidden = !!state.batch || !n;
+    ui.resumeText.textContent = t(busy ? 'resumeBusy' : 'resumeLeft', { n: num(n) });
+    ui.resumeGo.hidden = ui.resumeDrop.hidden = busy;
+    if (busy) resumeTimer = setTimeout(updateResume, 5000); // that tab may close without a word
+  }
   function batchSay(text) { ui.batchStatus.textContent = text; ui.batchStatus.hidden = !text; }
-  async function startBatch() {
+  // The first N of the list as shown, the picked accounts, or (resume) what an earlier run left.
+  async function startBatch(resume) {
     if (state.batch) { state.batch.cancelled = true; return; }
     if (state.running) { toast(t('unfollowBusy')); return; }
     if (state.countsRun) { toast(t('batchCountsBusy')); return; }
-    if (!state.lists || state.tab !== 'notback') return;
+    if (!state.lists || (!resume && state.tab !== 'notback')) return;
     if (Date.now() < state.actions.pausedUntil) { toast(t('unfollowBlocked', { t: fmtT(state.actions.pausedUntil) })); return; }
     const sp = speed();
     const left = dayLeft(state.actions.times, Date.now(), sp);
     if (!left) { toast(t('unfollowLimitDay', { n: sp.perDay })); return; }
-    const rows = listRows().filter((r) => r.id && !isProtected(r.u)).slice(0, Math.min(Number(ui.batchCount.value) || 25, left));
-    if (!rows.length) { toast(t('batchNothing')); return; }
-    const vars = { n: num(rows.length), a: Math.round(sp.minMs / 1000), b: Math.round(sp.maxMs / 1000), h: sp.perHour, eta: fmtDur(batchEstimate(rows.length, sp, state.actions.times, Date.now(), 2000)) };
+    const picked = !resume && state.selecting;
+    const all = resume ? queuedRows() : picked ? pickedRows() : listRows().filter((r) => r.id && !isProtected(r.u)).slice(0, Number(ui.batchCount.value) || 25);
+    if (!all.length) { toast(t(picked ? 'pickNothing' : 'batchNothing')); return; }
+    const rows = all.slice(0, left), rest = all.slice(left).map((r) => r.u); // the rest waits for tomorrow's limit
+    const who = t(resume ? 'whoLeft' : picked ? 'whoPicked' : 'whoFirst', { n: num(rows.length) }) + (rest.length ? ' ' + t('whoRest', { n: num(rest.length) }) : '');
+    const vars = { who, a: Math.round(sp.minMs / 1000), b: Math.round(sp.maxMs / 1000), h: sp.perHour, eta: fmtDur(batchEstimate(rows.length, sp, state.actions.times, Date.now(), 2000)) };
     if (!await askConfirm('batchTitle', state.speed === 'safe' ? 'batchConfirm' : 'batchConfirmRisky', 'batchOk', vars)) return;
     withWork(() => {
       state.actions.warned = true;
       saveActions();
-      return runBatch(rows, sp);
+      state.selecting = false;
+      state.picked.clear();
+      return runBatch(rows, sp, rest);
     });
   }
-  async function runBatch(rows, sp) {
+  async function runBatch(rows, sp, rest) {
     const uid = state.uid;
-    const b = { cancelled: false, done: 0, skipped: 0, total: rows.length };
+    const b = { cancelled: false, done: 0, skipped: 0, total: rows.length + rest.length };
     state.batch = b;
     labelBatch();
     let gap = nextGap(sp, Math.random), fails = 0, end = '', why = '';
     try {
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
+        saveQueue(rows.slice(i).map((x) => x.u).concat(rest));
         // Wait for the gap and the caps, a second at a time so Stop and an account switch are seen quickly.
         for (;;) {
           if (b.cancelled || state.uid !== uid) break;
@@ -2426,9 +2539,14 @@
         }
         labelBatch();
       }
+      if (!end && !b.cancelled && state.uid === uid) {
+        saveQueue(rest);
+        if (rest.length) end = 'day';
+      }
     } finally {
       state.batch = null;
       labelBatch();
+      updateResume();
       const v = { a: num(b.done), b: num(b.total), t: fmtT(state.actions.pausedUntil), r: why };
       const msg = end === 'paused' ? t('batchEndPaused', v)
         : end === 'day' ? t('batchEndDay', v)
@@ -2677,6 +2795,7 @@
       const stored = {
         [acctStoreKey(uid)]: d.acct, [histStoreKey(uid)]: d.hist, [doneStoreKey(uid)]: d.done, [whiteStoreKey(uid)]: d.white, [logStoreKey(uid)]: d.log,
         [pendStoreKey(uid)]: d.pending, [datesStoreKey(uid)]: d.dates, [actStoreKey(uid)]: actions, [COUNTS_KEY]: counts,
+        [batchStoreKey(uid)]: null, [seenStoreKey(uid)]: Date.now(),
       };
       await storageSet(stored);
       adoptStored(uid, stored);

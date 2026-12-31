@@ -75,7 +75,9 @@ button, input, select { font: inherit; color: inherit; }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .btn.primary:disabled { opacity: 0.6; cursor: progress; }
 .btn.small { padding: 5px 10px; font-size: 13px; }
-.batch { display: inline-flex; gap: 6px; align-items: center; }
+.batch { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.more { height: 1px; }
+input[type="checkbox"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn.arm { background: var(--danger); color: var(--bg); border-color: var(--danger); }
 
 .progress { padding: 0 16px 10px; display: grid; gap: 6px; }
@@ -202,6 +204,7 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .settings .chk input { margin-top: 2px; flex: none; }
 .update { margin: 0 16px 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-soft); color: var(--fg); font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .update .updtext { flex: 1 1 160px; }
+.update.resume { margin: 0; }
 :host(.mobile) .fabwrap { right: 12px; bottom: 76px; max-width: calc(100vw - 24px); }
 :host(.mobile) .grip { display: none; }
 :host(.mobile) .drawer { width: 100vw; }
