@@ -76,6 +76,8 @@ These are Instagram's internal web endpoints, not an official API. The tool pace
 
 ```sh
 npm test        # unit tests for the pure logic, the translations and the bundle
+npm ci && npx playwright install chromium   # once, for the next line
+npm run test:e2e   # the panel in Chromium, against a mocked instagram.com
 npm run build   # dist/checker.js, dist/follow-back-checker.user.js, dist/bookmarklet.txt, android assets, web/index.html
 ```
 
@@ -85,7 +87,8 @@ Layout:
 - `scripts/build.js` concatenates the sources into one file for the other hosts. Built files are committed; CI fails if they are stale.
 - `android/` is the app (Kotlin, one activity with a WebView). CI builds it; a `v*` tag builds a signed release and attaches the APK.
 - `web/index.html` is the offline export reader. The build copies `core.js` into it between its `core:begin` / `core:end` markers, so it reads the export exactly like the panel and needs nothing from the network.
-- `tests/` run with Node's built-in test runner.
+- `tests/` run with Node's built-in test runner and need nothing installed.
+- `e2e/` loads the real extension (and the built bundle, as the userscript and the app run it) in Chromium. `harness.js` answers every request in place of Instagram, so no account is involved, and a request that leaves the mock fails the test. CI runs both on every push.
 
 If Instagram changes its site, the endpoints and headers are in the `API` constant at the top of `extension/content.js`.
 

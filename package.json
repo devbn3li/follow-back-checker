@@ -5,9 +5,15 @@
   "description": "Who you follow on Instagram that does not follow you back, from your own logged-in session. Browser extension, Android app, userscript and an offline export reader.",
   "license": "MIT",
   "repository": "github:devbn3li/follow-back-checker",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node --test \"tests/**/*.test.js\"",
+    "test:e2e": "node --test --test-concurrency=4 \"e2e/*.e2e.js\"",
     "build": "node scripts/build.js"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
   }
 }
