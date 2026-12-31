@@ -1,17 +1,21 @@
 package io.github.devbn3li.followcheck
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -27,6 +31,19 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : AppCompatActivity() {
     private lateinit var web: WebView
     @Volatile private var script: String = ""
+
+    // The page's open file input (restore a backup, import an export). A WebView shows no picker of its own,
+    // and every request must be answered, with null when nothing was picked.
+    private var fileRequest: ValueCallback<Array<Uri>>? = null
+    private val filePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        answerFileRequest(if (uri != null) arrayOf(uri) else null)
+    }
+
+    private fun answerFileRequest(uris: Array<Uri>?) {
+        val request = fileRequest
+        fileRequest = null
+        request?.onReceiveValue(uris)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,7 +71,15 @@ class MainActivity : AppCompatActivity() {
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(web, false)
-        web.webChromeClient = WebChromeClient()
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                answerFileRequest(null)
+                fileRequest = callback
+                // Every type: phones disagree on what a .json or .zip in Downloads is, and the page checks the content.
+                try { filePicker.launch("*/*") } catch (e: ActivityNotFoundException) { answerFileRequest(null) }
+                return true
+            }
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url

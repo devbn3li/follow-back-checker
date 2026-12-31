@@ -147,6 +147,10 @@ class HostBridge(private val activity: Activity) {
         }
     }
 
+    /** Tells the page that this build opens a file picker for its file inputs. */
+    @JavascriptInterface
+    fun canPickFiles(): Boolean = true
+
     /** The latest GitHub release as the API's JSON (cached for up to six hours), or "" when unknown. */
     @JavascriptInterface
     fun latestRelease(): String = ReleaseStore.cached(activity)

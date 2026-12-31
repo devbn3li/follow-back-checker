@@ -683,3 +683,120 @@ test('batchEstimate follows the gaps and the hourly cap', () => {
   assert.ok(hours > 3 && hours < 3.6, 'safe: 100 in a little over three hours, got ' + hours);
   assert.ok(core.batchEstimate(100, core.SPEEDS.fast, [], now, 2000) < 15 * 60000, 'fast: minutes');
 });
+
+// --- renamed accounts, incomplete lists, backup
+const acc = (u, id, extra) => Object.assign({ u, id, name: '', priv: false, ver: false, pic: '' }, extra || {});
+const snapOf = (following, followers, extra) => Object.assign({ at: 1000, uid: '9', me: 'me', following, followers }, extra || {});
+const byName = (list) => new Map(list.map((r) => [r.u, r]));
+
+test('a renamed account is one rename event, not a loss and a gain', () => {
+  const prev = snapOf([acc('old', '7'), acc('x', '1')], [acc('old', '7')]);
+  const last = snapOf([acc('new', '7'), acc('x', '1')], [acc('new', '7')], { at: 2000 });
+  const map = core.renamesBetween(prev, last);
+  assert.deepEqual([...map], [['old', 'new']]);
+  assert.deepEqual(core.eventsFrom(core.diff(core.renameSnap(prev, map), last), 2000), []);
+  const [ev, ...rest] = core.renameEvents(map, last, 2000);
+  assert.equal(rest.length, 0);
+  assert.equal(ev.type, 'renamed');
+  assert.equal(ev.from, 'old');
+  assert.equal(ev.u, 'new');
+  assert.equal(core.groupEvents([ev])[0].renamed, 1);
+});
+
+test('renames need an id that points at one username', () => {
+  assert.equal(core.renamesBetween(snapOf([acc('a', '')], []), snapOf([acc('b', '')], [])).size, 0);
+  assert.equal(core.renamesBetween(snapOf([acc('a', '7')], []), snapOf([acc('b', '7')], [acc('c', '7')])).size, 0);
+  assert.equal(core.renamesBetween(null, snapOf([], [])).size, 0);
+});
+
+test('stored data follows a rename, also when two accounts swap usernames', () => {
+  const map = new Map([['a', 'b'], ['b', 'c']]);
+  assert.deepEqual(core.renameKeys({ a: 1, b: 2, z: 3 }, map), { z: 3, b: 1, c: 2 });
+  assert.deepEqual(core.renameKeys({ 'notback:a': 1, 'fans:z': 1 }, map), { 'notback:b': 1, 'fans:z': 1 });
+  assert.deepEqual(core.renameKeys({ a: 1, b: 2 }, new Map([['a', 'b'], ['b', 'a']])), { b: 1, a: 2 });
+  assert.deepEqual(core.renameRows([{ u: 'a', at: 1 }, { u: 'z' }], map), [{ u: 'b', at: 1 }, { u: 'z' }]);
+});
+
+test('an account renamed between the two lists of one check stays mutual', () => {
+  const following = byName([acc('old', '7'), acc('x', '1')]), followers = byName([acc('new', '7')]);
+  core.unifyNames(following, followers);
+  assert.deepEqual([...following.keys()].sort(), ['new', 'x']);
+  assert.equal(names(core.derive(following, followers).mutual), 'new');
+});
+
+test('your own rename does not break the comparison', () => {
+  const d = core.diff(snapOf([], [acc('a', '1')], { me: 'before' }), snapOf([], [], { me: 'after' }));
+  assert.equal(names(d.lost), 'a');
+});
+
+test('accounts missing from an incomplete list are settled by their answers', () => {
+  const prev = snapOf([acc('m', '5')], [acc('still', '1'), acc('left', '2'), acc('silent', '3'), acc('deleted', '4'), acc('here', '6')]);
+  const following = byName([acc('m', '5')]), followers = byName([acc('here', '6')]);
+  const short = { following: false, followers: true };
+  assert.equal(names(core.missingRows(prev, following, followers, short)), 'deleted,left,silent,still');
+  const answers = new Map([['still', { following: false, followed_by: true }], ['left', { following: false, followed_by: false }], ['deleted', 'gone']]);
+  assert.equal(core.settleMissing(prev, following, followers, short, answers), 1);
+  assert.deepEqual([...followers.keys()].sort(), ['here', 'silent', 'still']);
+  assert.equal(followers.get('silent').unsure, true);
+  assert.equal(followers.get('still').unsure, undefined);
+  const lost = core.diff(prev, snapOf([...following.values()], [...followers.values()])).lost;
+  assert.equal(names(lost), 'deleted,left');
+});
+
+test('a complete list is trusted, and accounts left open are asked about first', () => {
+  const prev = snapOf([], [acc('a', '1'), acc('b', '2', { unsure: true })]);
+  const none = { following: false, followers: false }, short = { following: false, followers: true };
+  assert.deepEqual(core.missingRows(prev, new Map(), new Map(), none), []);
+  const followers = new Map();
+  assert.equal(core.settleMissing(prev, new Map(), followers, none, new Map()), 0);
+  assert.equal(followers.size, 0);
+  assert.deepEqual(core.missingRows(prev, new Map(), new Map(), short).map((r) => r.u), ['b', 'a']);
+  assert.deepEqual(core.missingRows(null, new Map(), new Map(), short), []);
+  core.settleMissing(prev, new Map(), followers, short, new Map([['b', { followed_by: true }]]));
+  assert.equal('unsure' in followers.get('b'), false);
+});
+
+test('backup: a round trip keeps the data, and other files are refused', () => {
+  const NOW = 1e12;
+  const data = {
+    acct: { last: snapOf([acc('a', '1', { pic: 'https://x/y.jpg' })], [acc('b', '2')]), prev: null },
+    hist: { points: [{ at: 1, following: 1, followers: 1, mutual: 0, notback: 1 }], events: [{ at: 5, type: 'renamed', u: 'a', from: 'z', name: '', priv: false }] },
+    done: { 'notback:a': 1 }, white: { a: 1 }, log: [{ at: 3, type: 'unfollow', u: 'c', id: '3', name: '', priv: false, pic: '' }],
+    pending: [{ u: 'p', id: '4', name: '', pic: '', priv: true, ts: 7 }], dates: { following: { a: { at: 9, x: true } }, followers: {}, floor: 1, importedAt: 2 },
+    actions: { times: [NOW - 5], pausedUntil: 0, warned: true }, counts: { a: { fw: 1, fg: 2, at: 3 } }, prefs: { lang: 'ar', speed: 'safe', autoCheck: false },
+  };
+  const text = core.buildBackup({ version: '1.12.0', at: 50, uid: '9', me: 'me', data });
+  const b = core.parseBackup(text, '9', NOW);
+  assert.equal(b.ok, true);
+  assert.equal(b.at, 50);
+  for (const k of ['hist', 'done', 'white', 'pending', 'dates', 'actions', 'counts', 'prefs']) assert.deepEqual(b.data[k], data[k], k);
+  assert.deepEqual(b.data.log, data.log);
+  assert.deepEqual(b.data.acct.last.following, data.acct.last.following);
+  assert.equal(core.parseBackup(text, '8', NOW).why, 'other');
+  assert.equal(core.parseBackup('nope', '9', NOW).why, 'bad');
+  assert.equal(core.parseBackup('{"protected":["a"]}', '9', NOW).why, 'bad');
+  assert.equal(core.parseBackup(core.buildBackup({ at: 1, uid: '9', data: {} }), '9', NOW).why, 'bad');
+  assert.equal(core.parseBackup(text.replace('"v":1', '"v":2'), '9', NOW).why, 'newer');
+});
+
+test('backup: junk inside a valid file is dropped', () => {
+  const NOW = 1e12;
+  const text = JSON.stringify({ app: 'follow-back-checker', kind: 'backup', v: 1, uid: '9', data: {
+    acct: { last: snapOf([acc('ok', '1', { pic: 'javascript:1' }), { u: '<b>' }, null, 4], []) },
+    hist: { points: [{ at: 'x' }], events: [{ at: 1, type: 'nope', u: 'a' }] },
+    white: JSON.parse('{"__proto__":1,"Bad Name":1,"ok":1}'), log: 'x', actions: { times: [NOW + 9, 'q'], pausedUntil: 1e15 }, prefs: { speed: 'toString' },
+  } });
+  const { data } = core.parseBackup(text, '9', NOW);
+  assert.deepEqual(data.acct.last.following.map((r) => [r.u, r.pic]), [['ok', '']]);
+  assert.deepEqual(data.hist, { points: [], events: [] });
+  assert.deepEqual(Object.keys(data.white), ['ok']);
+  assert.deepEqual(data.log, []);
+  assert.deepEqual(data.actions, { times: [], pausedUntil: NOW + 86400000, warned: false });
+  assert.deepEqual(data.prefs, {});
+});
+
+test('a restore cannot win back quota, and the newer count wins', () => {
+  const NOW = 1e12, DAY = 86400000;
+  assert.deepEqual(core.mergeActions({ times: [NOW - 2, NOW - 1], pausedUntil: 5 }, { times: [NOW - 3, NOW - 1, NOW - 2 * DAY], pausedUntil: 9, warned: true }, NOW), { times: [NOW - 3, NOW - 2, NOW - 1], pausedUntil: 9, warned: true });
+  assert.deepEqual(core.mergeCounts({ a: { at: 2 }, b: { at: 1 } }, { a: { at: 1 }, b: { at: 3 }, c: { at: 1 } }), { a: { at: 2 }, b: { at: 3 }, c: { at: 1 } });
+});

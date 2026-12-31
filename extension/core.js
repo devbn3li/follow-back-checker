@@ -37,7 +37,9 @@
   // What changed between two snapshots of the same account.
   function diff(prev, last) {
     if (!prev || !last) return null;
-    if (prev.me && last.me && prev.me.toLowerCase() !== last.me.toLowerCase()) return null;
+    // The logged-in user id settles it; the username only decides when a snapshot has no id, since you can rename too.
+    const sameUid = !!(prev.uid && prev.uid === last.uid);
+    if (!sameUid && prev.me && last.me && prev.me.toLowerCase() !== last.me.toLowerCase()) return null;
     const names = (rows) => new Set(rows.map((r) => r.u));
     const pf = names(prev.followers), lf = names(last.followers), pg = names(prev.following), lg = names(last.following);
     // An account that was in both of your lists and is now in neither did not unfollow you while you
@@ -63,6 +65,91 @@
     if (!isSnap(snap)) return null;
     const slim = (rows) => rows.filter((r) => r && typeof r.u === 'string').map((r) => ({ u: r.u, name: r.name || '', priv: !!r.priv }));
     return Object.assign({}, snap, { following: slim(snap.following), followers: slim(snap.followers) });
+  }
+
+  // --- renamed accounts. Everything is stored under the username, so when the account behind an id shows
+  // up under another username, what was kept under the old one moves to the new one before comparing.
+  // Returns a Map old username -> new username.
+  function renamesBetween(prev, last) {
+    const out = new Map();
+    if (!isSnap(prev) || !isSnap(last)) return out;
+    const now = new Map(); // id -> username, or null when the id came with two usernames and proves nothing
+    for (const r of last.following.concat(last.followers)) {
+      if (r.id) now.set(r.id, now.has(r.id) && now.get(r.id) !== r.u ? null : r.u);
+    }
+    for (const r of prev.following.concat(prev.followers)) {
+      const u = r.id ? now.get(r.id) : null;
+      if (u && u !== r.u) out.set(r.u, u);
+    }
+    return out;
+  }
+  // Rows of any kind that carry a username in u (accounts, events, log entries, pending requests).
+  function renameRows(rows, map) {
+    return (rows || []).map((r) => (r && map.has(r.u) ? Object.assign({}, r, { u: map.get(r.u) }) : r));
+  }
+  function renameSnap(snap, map) {
+    if (!isSnap(snap) || !map.size) return snap;
+    const once = (rows) => [...new Map(renameRows(rows, map).map((r) => [r.u, r])).values()];
+    return Object.assign({}, snap, { following: once(snap.following), followers: once(snap.followers) });
+  }
+  // An object keyed by username, or by "tab:username" (the ticks). Renamed entries go in last, so an account
+  // that takes over a username another one just left does not lose its data to it.
+  function renameKeys(obj, map) {
+    const out = {}, moved = {};
+    for (const [k, v] of Object.entries(obj || {})) {
+      const cut = k.indexOf(':') + 1, u = k.slice(cut);
+      if (map.has(u)) moved[k.slice(0, cut) + map.get(u)] = v; else out[k] = v;
+    }
+    return Object.assign(out, moved);
+  }
+  function renameEvents(map, last, at) {
+    const rec = new Map(last.following.concat(last.followers).map((r) => [r.u, r]));
+    return [...map.entries()].map(([from, u]) => { const r = rec.get(u) || {}; return { at, type: 'renamed', u, from, name: r.name || '', priv: !!r.priv }; });
+  }
+  // The two lists of one check are read minutes apart; an account renamed in between is one account.
+  function unifyNames(following, followers) {
+    const byId = new Map();
+    followers.forEach((r, u) => { if (r.id) byId.set(r.id, byId.has(r.id) ? null : u); });
+    for (const [u, r] of [...following.entries()]) {
+      const later = r.id ? byId.get(r.id) : null;
+      if (!later || later === u) continue;
+      following.delete(u);
+      following.set(later, followers.get(later));
+    }
+  }
+
+  // --- incomplete lists. short: { following, followers }, true for a list that came back with fewer accounts
+  // than Instagram counts. An account missing from such a list proves nothing by itself, so it is asked about.
+  // The ones to ask about, those left open by the last check first.
+  function missingRows(prev, following, followers, short) {
+    const out = new Map();
+    if (!isSnap(prev)) return [];
+    const add = (rows, list) => rows.forEach((r) => { if (!list.has(r.u) && !out.has(r.u)) out.set(r.u, r); });
+    if (short.following) add(prev.following, following);
+    if (short.followers) add(prev.followers, followers);
+    return [...out.values()].sort((a, b) => (b.unsure ? 1 : 0) - (a.unsure ? 1 : 0));
+  }
+  // answers: Map username -> a friendships/show answer, or 'gone' when the account no longer exists.
+  // Still there: back in the list. Really gone: stays out, and the comparison records it. No answer: kept as
+  // it was and marked unsure, so no event is made up. Changes both Maps; returns how many stayed unsure.
+  function settleMissing(prev, following, followers, short, answers) {
+    if (!isSnap(prev)) return 0;
+    const open = new Set();
+    const settle = (rows, list, field) => {
+      for (const r of rows) {
+        if (list.has(r.u)) continue;
+        const a = answers.get(r.u);
+        const v = a === 'gone' ? false : a && typeof a === 'object' ? a[field] : null;
+        if (v === false) continue;
+        const rec = Object.assign({}, r);
+        delete rec.unsure;
+        if (v !== true) { rec.unsure = true; open.add(r.u); }
+        list.set(r.u, rec);
+      }
+    };
+    if (short.following) settle(prev.following, following, 'following');
+    if (short.followers) settle(prev.followers, followers, 'followed_by');
+    return open.size;
   }
 
   // History: one point per check plus one event per change.
@@ -173,6 +260,7 @@
       youUnfollowed: list.filter((e) => e.type === 'you_unfollowed').length,
       deactivated: list.filter((e) => e.type === 'deactivated').length,
       reactivated: list.filter((e) => e.type === 'reactivated').length,
+      renamed: list.filter((e) => e.type === 'renamed').length,
     }));
   }
 
@@ -725,5 +813,74 @@
     return out;
   }
 
-  return { pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
+  // --- backup: everything kept for one logged-in account, in one JSON file.
+  const BACKUP = { app: 'follow-back-checker', v: 1 };
+  function buildBackup(b) {
+    return JSON.stringify({ app: BACKUP.app, kind: 'backup', v: BACKUP.v, version: b.version || '', at: b.at, uid: b.uid, me: b.me || '', data: b.data });
+  }
+  // Reads a backup for the account uid. Every field is rebuilt from what is expected of it, so a damaged or
+  // edited file cannot put anything else in storage. { ok: false, why: 'bad' | 'other' | 'newer' } when refused.
+  function parseBackup(text, uid, now) {
+    let j = null;
+    try { j = JSON.parse(String(text || '').replace(/^\uFEFF/, '')); } catch (e) { j = null; }
+    if (!j || j.app !== BACKUP.app || j.kind !== 'backup' || !j.data || typeof j.data !== 'object') return { ok: false, why: 'bad' };
+    if (typeof j.v !== 'number' || j.v > BACKUP.v) return { ok: false, why: 'newer' };
+    if (!uid || String(j.uid) !== String(uid)) return { ok: false, why: 'other', me: str(j.me) };
+    const d = j.data, acct = obj(d.acct), hist = obj(d.hist), dates = obj(d.dates), act = obj(d.actions), prefs = obj(d.prefs);
+    const last = cleanSnap(acct.last, uid);
+    if (!last) return { ok: false, why: 'bad' };
+    const events = rowsOf(hist.events, (e) => (time(e.at) && EVENT_TYPES.has(e.type) ? Object.assign({ at: e.at, type: e.type, u: e.u, name: str(e.name), priv: !!e.priv }, isName(e.from) ? { from: e.from } : {}) : null));
+    const points = (Array.isArray(hist.points) ? hist.points : []).filter((p) => p && ['at', 'following', 'followers', 'mutual', 'notback'].every((k) => Number.isFinite(p[k])))
+      .map((p) => ({ at: p.at, following: p.following, followers: p.followers, mutual: p.mutual, notback: p.notback }));
+    const dateMap = (m) => mapOf(m, isName, (v) => (v && time(v.at) ? { at: v.at, x: !!v.x } : null));
+    const data = {
+      acct: { last, prev: slimSnap(cleanSnap(acct.prev, uid)) },
+      hist: hist.points || hist.events ? { points: points.sort((a, b) => a.at - b.at), events: events.sort((a, b) => a.at - b.at) } : null,
+      done: mapOf(d.done, (k) => /^(notback|fans|mutual):/.test(k) && isName(k.slice(k.indexOf(':') + 1)), (v) => (v ? 1 : null)),
+      white: mapOf(d.white, isName, (v) => (v ? 1 : null)),
+      log: rowsOf(d.log, (e) => (time(e.at) && hasOwn(UNDO, e.type) ? Object.assign({ at: e.at, type: e.type }, account(e), time(e.undone) ? { undone: e.undone } : {}, time(e.undoOf) ? { undoOf: e.undoOf } : {}) : null)),
+      pending: rowsOf(d.pending, (p) => Object.assign(account(p), { ts: time(p.ts) ? p.ts : now })),
+      dates: d.dates ? { following: dateMap(dates.following), followers: dateMap(dates.followers), floor: time(dates.floor) ? dates.floor : 0, importedAt: time(dates.importedAt) ? dates.importedAt : 0 } : null,
+      actions: { times: (Array.isArray(act.times) ? act.times : []).filter((x) => time(x) && x <= now), pausedUntil: time(act.pausedUntil) ? Math.min(act.pausedUntil, now + 86400000) : 0, warned: !!act.warned },
+      counts: mapOf(d.counts, isName, (v) => (v && Number.isFinite(v.fw) && Number.isFinite(v.fg) && time(v.at) ? { fw: v.fw, fg: v.fg, at: v.at } : null)),
+      prefs: Object.assign({}, prefs.lang === 'ar' || prefs.lang === 'en' ? { lang: prefs.lang } : {}, hasOwn(SPEEDS, prefs.speed) ? { speed: prefs.speed } : {}, typeof prefs.autoCheck === 'boolean' ? { autoCheck: prefs.autoCheck } : {}),
+    };
+    return { ok: true, at: time(j.at) ? j.at : 0, me: str(j.me), data };
+  }
+  const EVENT_TYPES = new Set(['gained', 'lost', 'you_followed', 'you_unfollowed', 'deactivated', 'reactivated', 'renamed']);
+  const hasOwn = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+  const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const str = (v) => (typeof v === 'string' ? v.slice(0, 300) : '');
+  const time = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const isName = (v) => typeof v === 'string' && USERNAME.test(v) && v !== '__proto__';
+  const account = (r) => ({ u: r.u, id: /^\d+$/.test(r.id) ? String(r.id) : '', name: str(r.name), priv: !!r.priv, pic: typeof r.pic === 'string' && /^https:\/\//.test(r.pic) ? r.pic : '' });
+  const rowsOf = (rows, make) => (Array.isArray(rows) ? rows : []).filter((r) => r && isName(r.u)).map(make).filter(Boolean);
+  function mapOf(m, okKey, make) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj(m))) { const x = okKey(k) ? make(v) : null; if (x != null) out[k] = x; }
+    return out;
+  }
+  function cleanSnap(s, uid) {
+    if (!isSnap(s) || !time(s.at)) return null;
+    const rows = (list) => rowsOf(list, (r) => Object.assign(account(r), { ver: !!r.ver }, r.unsure ? { unsure: true } : {}));
+    const n = (v) => (Number.isFinite(v) ? v : null);
+    const t = obj(s.totals), p = obj(s.partial);
+    const part = (x) => (x && Number.isFinite(x.got) && Number.isFinite(x.total) ? { got: x.got, total: x.total } : null);
+    const partial = Object.assign({}, part(p.following) ? { following: part(p.following) } : {}, part(p.followers) ? { followers: part(p.followers) } : {});
+    return { at: s.at, uid: String(uid), me: str(s.me), totals: { following: n(t.following), followers: n(t.followers), me: str(t.me) }, partial: Object.keys(partial).length ? partial : null, unsure: n(s.unsure) || 0, following: rows(s.following), followers: rows(s.followers) };
+  }
+  // Two records of the actions taken: every action of both, the later pause. A restore cannot win back quota.
+  function mergeActions(a, b, now) {
+    const x = obj(a), y = obj(b);
+    const times = [...new Set([].concat(x.times || [], y.times || []))].filter((v) => time(v) && v > now - 86400000).sort((p, q) => p - q);
+    return { times, pausedUntil: Math.max(Number(x.pausedUntil) || 0, Number(y.pausedUntil) || 0), warned: !!(x.warned || y.warned) };
+  }
+  // The counts cache of two tabs, or of a backup: the newer answer per account.
+  function mergeCounts(a, b) {
+    const out = Object.assign({}, obj(a));
+    for (const [u, v] of Object.entries(obj(b))) if (v && (!out[u] || v.at > out[u].at)) out[u] = v;
+    return out;
+  }
+
+  return { renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts, pickExportEntry, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, exportListEntries, zipFindEocd, zipCentral, zipDataStart, zipEntries, zipText, zipReadFile, shouldAutoCheck, autoCheckDefault, compareVersions, parseRelease, loopsFrom, carryMe, preCheck, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, UNDO, appendLog, markUndone, parsePending, mergePending, num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, RESERVED, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, goneSet, reactivations, reclassifyEvents };
 });

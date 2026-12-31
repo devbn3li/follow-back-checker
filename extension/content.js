@@ -15,7 +15,7 @@
   const CORE = window.FBC_CORE, I18N = window.FBC_I18N;
   if (!CORE || !I18N) return;
   window.__fbcLoaded = true;
-  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry } = CORE;
+  const { num, plural, pct, normalizeUser, derive, diff, isSnap, slimSnap, pointFrom, eventsFrom, appendHistory, groupEvents, niceTicks, profileUsername, describeRel, parseUsernames, toCsv, matchesKind, tokensFromHtml, jazoest, judgeAction, findFollowing, lostSince, whoLeft, computeStats, loopsFrom, carryMe, preCheck, UNDO, appendLog, markUndone, parsePending, mergePending, SPEEDS, speedOf, nextGap, actionWait, dayLeft, batchEstimate, shortNum, followBackOdds, sortRows, pruneCounts, goneSet, reactivations, reclassifyEvents, picCandidates, emptyDates, applyDateEvents, importDates, sinceOf, guessListKind, zipReadFile, shouldAutoCheck, autoCheckDefault, parseRelease, pickExportEntry, renamesBetween, renameRows, renameSnap, renameKeys, renameEvents, unifyNames, missingRows, settleMissing, buildBackup, parseBackup, mergeActions, mergeCounts } = CORE;
   const CSS = typeof FBC_CSS === 'string' ? FBC_CSS : '';
   const HOST = typeof window.FBC_HOST === 'string' ? window.FBC_HOST : 'extension';
   const MOBILE = HOST === 'android' || (window.innerWidth < 700 && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent));
@@ -38,6 +38,8 @@
   const PACE = { minDelayMs: 1200, jitterMs: 1600, rateLimitWaitMs: 90000, rateLimitRetries: 2, longPauseEvery: 15, longPauseMs: 10000 };
   // How many "follow you, not followed back" accounts are double-checked one by one after a check.
   const VERIFY_MAX = 20;
+  // How many accounts missing from an incomplete list are asked about in one check; the rest wait for the next.
+  const MISSING_MAX = 30;
   // Unfollow: one account per tap, confirmed, spaced out, capped, verified, and paused when Instagram objects.
   // docId is the persisted GraphQL query behind instagram.com's own Unfollow button; Instagram rotates it now
   // and then. The older REST route is tried first and needs no such id.
@@ -87,6 +89,7 @@
   class Cancelled extends Error { constructor() { super('Cancelled'); this.name = 'Cancelled'; } }
   class RateLimited extends Error { constructor(m) { super(m); this.name = 'RateLimited'; } }
   class AuthError extends Error { constructor(m) { super(m); this.name = 'AuthError'; } }
+  class NotFound extends Error { constructor(m) { super(m); this.name = 'NotFound'; } }
   function sleep(ms, ctl) {
     return new Promise((resolve, reject) => {
       const start = Date.now();
@@ -148,6 +151,10 @@
     } catch (e) { /* the panel is not built yet */ }
   }
   function storageSet(obj) {
+    writeSeq++;
+    return writeKeys(obj).then(() => tellTabs(Object.keys(obj)));
+  }
+  function writeKeys(obj) {
     return new Promise((resolve) => {
       if (cs) {
         try {
@@ -177,6 +184,32 @@
       resolve();
     });
   }
+  // --- several Instagram tabs in one browser. Each tab holds the data in memory and saves whole keys, so:
+  // one tab at a time runs a check or an action (a Web Lock, which the browser frees when the tab closes),
+  // it reads the saved data again before starting, and every save is announced so the other tabs reload it.
+  const WORK_LOCK = 'fbc.work';
+  const tabs = (() => { try { return new BroadcastChannel('fbc.tabs'); } catch (e) { return null; } })();
+  let writeSeq = 0;   // grows with every save of this tab, so a read that a save overtook is read again
+  let working = false; // this tab is running a check or an action
+  function tellTabs(keys) { try { if (tabs) tabs.postMessage({ keys }); } catch (e) { /* the other tabs catch up before their next action */ } }
+  // Runs one check or action, or says why not. quiet: started by itself, so nothing is said.
+  async function withWork(run, quiet) {
+    if (working) { if (!quiet) toast(t(state.batch ? 'batchRunning' : state.running ? 'unfollowBusy' : 'actionBusy')); return undefined; }
+    working = true;
+    const uid = state.uid;
+    const go = async () => {
+      if (HOST !== 'android') await refreshAccount(); // the app has a single page, so nothing else writes
+      return state.uid === uid ? run() : undefined;
+    };
+    try {
+      if (!(navigator.locks && typeof navigator.locks.request === 'function')) return await go();
+      return await navigator.locks.request(WORK_LOCK, { ifAvailable: true }, (lock) => {
+        if (lock) return go();
+        if (!quiet) toast(t('otherTabBusy'));
+        return undefined;
+      });
+    } finally { working = false; }
+  }
   // Everything is stored per Instagram account, keyed by the logged-in user id.
   const acctStoreKey = (uid) => 'fbc.acct.' + uid;
   const doneStoreKey = (uid) => 'fbc.done.' + uid;
@@ -186,6 +219,7 @@
   const logStoreKey = (uid) => 'fbc.log.' + uid;
   const pendStoreKey = (uid) => 'fbc.pending.' + uid;
   const datesStoreKey = (uid) => 'fbc.dates.' + uid;
+  const accountKeys = (uid) => [acctStoreKey(uid), doneStoreKey(uid), histStoreKey(uid), whiteStoreKey(uid), actStoreKey(uid), logStoreKey(uid), pendStoreKey(uid), datesStoreKey(uid), COUNTS_KEY];
   // Automatic check: when the last one is older than this, a few seconds after the page loads.
   const AUTO = { maxAgeMs: 3 * 86400000, delayMs: 4000 };
   // Update notice: GitHub's latest release, asked at most once a day.
@@ -206,7 +240,7 @@
     try { res = await fetch(location.origin + path, { headers, credentials: 'include' }); }
     catch (e) { throw new Error(t('errNetwork')); }
     if (res.status === 429) throw new RateLimited(t('errSlow'));
-    if (res.status === 404) throw new Error(t('errHttp', { s: 404, m: '' }));
+    if (res.status === 404) throw new NotFound(t('errHttp', { s: 404, m: '' }));
     if (res.status === 401 || res.status === 403) throw new AuthError(t('errRefused', { s: res.status }));
     const type = res.headers.get('content-type') || '';
     if (!type.includes('json')) throw new AuthError(t('errLoggedOut'));
@@ -253,7 +287,8 @@
     }
     return { users: out, dupes };
   }
-  async function runCheck(ctl, prog) {
+  // prev: the last snapshot, to tell which accounts an incomplete list is missing.
+  async function runCheck(ctl, prog, prev) {
     const userId = cookie('ds_user_id');
     if (!userId) throw new AuthError(t('errLoginTab'));
     prog({ phase: 'info' });
@@ -291,11 +326,43 @@
     const following = await fetchComplete('following', totals.following);
     await sleep(PACE.minDelayMs + Math.random() * PACE.jitterMs, ctl);
     const followers = await fetchComplete('followers', totals.followers);
+    unifyNames(following, followers);
+    // A list shorter than Instagram's own count (or a count we could not read) proves nothing about the accounts
+    // missing from it. Ask about each one, and keep the ones left open as they were instead of recording an unfollow.
+    const isShort = (got, total) => typeof total !== 'number' || got < total;
+    const incomplete = { following: isShort(following.size, totals.following), followers: isShort(followers.size, totals.followers) };
+    const known = renameSnap(prev, renamesBetween(prev, { at: 1, following: [...following.values()], followers: [...followers.values()] }));
+    const answers = new Map();
+    let throttled = false;
+    const wasMutual = (u) => known.following.some((x) => x.u === u) && known.followers.some((x) => x.u === u);
+    const missing = missingRows(known, following, followers, incomplete).filter((r) => r.id).slice(0, MISSING_MAX);
+    for (const [i, rec] of missing.entries()) {
+      if (ctl.cancelled) throw new Cancelled();
+      prog({ phase: 'verify', n: i + 1, total: missing.length });
+      const ask = async (path) => {
+        try { return await igGet(path); } catch (e) {
+          if (e instanceof AuthError) throw e;
+          if (e instanceof RateLimited) throttled = true;
+          return e instanceof NotFound ? 'gone' : null;
+        }
+      };
+      let a = await ask(API.friendship(rec.id));
+      // Gone from both lists at once is how a deactivated account looks, and the follow itself survives that.
+      // Its own page settles it.
+      if (!throttled && a !== 'gone' && !(a && a.following === false && a.followed_by === false) && !following.has(rec.u) && !followers.has(rec.u) && wasMutual(rec.u)) {
+        await sleep(PACE.minDelayMs + Math.random() * PACE.jitterMs, ctl);
+        if (await ask(API.info(rec.id)) === 'gone') a = 'gone';
+      }
+      if (a) answers.set(rec.u, a);
+      if (throttled) break;
+      await sleep(PACE.minDelayMs + Math.random() * PACE.jitterMs, ctl);
+    }
+    const unsure = settleMissing(known, following, followers, incomplete, answers);
     // The accounts that follow you but seem unfollowed by you are few. Ask Instagram about each one
     // directly, so an account that slipped between pages is never reported as one you don't follow.
     const fans = [];
-    followers.forEach((rec, u) => { if (!following.has(u) && rec.id) fans.push(rec); });
-    if (fans.length > 0 && fans.length <= VERIFY_MAX) {
+    followers.forEach((rec, u) => { if (!following.has(u) && rec.id && !answers.has(u)) fans.push(rec); });
+    if (!throttled && fans.length > 0 && fans.length <= VERIFY_MAX) {
       let i = 0;
       for (const rec of fans) {
         if (ctl.cancelled) throw new Cancelled();
@@ -316,7 +383,7 @@
     if (short(followers.size, totals.followers)) partial.followers = { got: followers.size, total: totals.followers };
     return {
       at: Date.now(), uid: userId, me: totals.me, totals,
-      partial: Object.keys(partial).length ? partial : null,
+      partial: Object.keys(partial).length ? partial : null, unsure,
       following: [...following.values()], followers: [...followers.values()],
     };
   }
@@ -348,7 +415,7 @@
     changes: { label: 'tileHistory', title: 'titleHistory', empty: '' },
   };
   const freshActions = () => ({ times: [], pausedUntil: 0, warned: false });
-  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
+  const state = { uid: '', snap: null, prev: null, done: {}, white: {}, actions: freshActions(), lists: null, hist: null, log: [], pending: [], counts: {}, countsRun: null, sort: 'name', left: new Map(), loops: new Map(), react: new Map(), onlyLeft: false, evFilter: 'all', kind: 'all', showProtected: false, tab: 'notback', q: '', hideDone: false, running: false, ctl: null, open: false, width: 640, cooldownUntil: 0, countsPausedUntil: 0, dates: null, stale: false, autoCheck: false, speed: 'safe', showFab: true, fabPos: null, batch: null, upd: { at: 0, seen: '', rel: null } };
   const live = { following: 0, followers: 0 };
   const ui = {};
   // Small preferences, remembered across visits: language, panel width, and the pause after Instagram asks us to slow down.
@@ -491,7 +558,7 @@
     ui.sortOpts = ['name', 'followers', 'ratio', 'since'].map((v) => h('option', { value: v }));
     ui.sortSel = h('select', { class: 'field sel', onchange: () => { state.sort = ui.sortSel.value; renderList(); } }, ui.sortOpts);
     ui.countsBtn = h('button', { class: 'btn small', type: 'button', onclick: () => loadCounts() });
-    ui.filterOpts = ['all', 'others', 'gained', 'lost', 'you_followed', 'you_unfollowed', 'deactivated', 'reactivated'].map((v) => h('option', { value: v }));
+    ui.filterOpts = ['all', 'others', 'gained', 'lost', 'you_followed', 'you_unfollowed', 'deactivated', 'reactivated', 'renamed'].map((v) => h('option', { value: v }));
     ui.evFilter = h('select', { class: 'field sel', hidden: true, onchange: () => { state.evFilter = ui.evFilter.value; renderList(); } }, ui.filterOpts);
     ui.copy = h('button', { class: 'btn small', type: 'button', onclick: () => copyList() });
     ui.download = h('button', { class: 'btn small', type: 'button', onclick: () => downloadCurrent() });
@@ -511,7 +578,7 @@
     ui.protText = h('textarea', { class: 'field area', rows: '3', spellcheck: 'false' });
     ui.protAdd = h('button', { class: 'btn small primary', type: 'button', onclick: () => addProtectedFromText() });
     ui.protFile = h('input', { type: 'file', accept: '.json,.txt,.csv,application/json,text/plain,text/csv', hidden: true, onchange: () => importProtectedFile() });
-    ui.protImport = h('button', { class: 'btn small', type: 'button', onclick: () => ui.protFile.click() });
+    ui.protImport = h('button', { class: 'btn small', type: 'button', onclick: () => pickFile(ui.protFile) });
     ui.protExport = h('button', { class: 'btn small', type: 'button', onclick: () => exportProtected() });
     ui.protList = h('div', { class: 'list' });
     ui.protEmpty = h('div', { class: 'empty', hidden: true });
@@ -519,7 +586,7 @@
     // Pending requests: the hint, the export import, and the list itself.
     ui.pendHint = h('div', { class: 'hint' });
     ui.pendFile = h('input', { type: 'file', accept: '.zip,.json,.html,.htm,.txt,application/zip,application/x-zip-compressed,application/json,text/html,text/plain', hidden: true, onchange: () => importPendingFile() });
-    ui.pendImport = h('button', { class: 'btn small', type: 'button', onclick: () => ui.pendFile.click() });
+    ui.pendImport = h('button', { class: 'btn small', type: 'button', onclick: () => pickFile(ui.pendFile) });
     ui.pend = h('div', { class: 'prot', hidden: true }, ui.pendHint, h('div', { class: 'toolbar' }, ui.pendImport, ui.pendFile));
     // Settings: the automatic check, the app's reminder, and the export import for exact follow dates.
     ui.settingsTitle = h('div', { class: 'stitle' });
@@ -540,10 +607,14 @@
     ui.fabHint = h('div', { class: 'hint' });
     ui.datesHint = h('div', { class: 'hint' });
     ui.datesFile = h('input', { type: 'file', accept: '.zip,.json,.html,.htm,application/zip,application/x-zip-compressed,application/json,text/html', hidden: true, onchange: () => importDatesFile() });
-    ui.datesImport = h('button', { class: 'btn small', type: 'button', onclick: () => ui.datesFile.click() });
+    ui.datesImport = h('button', { class: 'btn small', type: 'button', onclick: () => pickFile(ui.datesFile) });
     ui.datesStatus = h('div', { class: 'hint' });
+    ui.backupHint = h('div', { class: 'hint' });
+    ui.backupFile = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => restoreBackup() });
+    ui.backupBtn = h('button', { class: 'btn small', type: 'button', onclick: () => saveBackup() });
+    ui.restoreBtn = h('button', { class: 'btn small', type: 'button', onclick: () => pickFile(ui.backupFile) });
     ui.picStatus = h('div', { class: 'hint', hidden: true });
-    ui.settings = h('div', { class: 'settings', hidden: true }, ui.settingsTitle, h('label', { class: 'chk' }, ui.autoCheck, ui.autoCheckText), ui.reminderWrap, h('label', { class: 'chk' }, ui.speedText, ui.speedSel), ui.speedHint, ui.showFabWrap, ui.fabHint, ui.datesHint, h('div', { class: 'toolbar' }, ui.datesImport, ui.datesFile), ui.datesStatus, ui.picStatus);
+    ui.settings = h('div', { class: 'settings', hidden: true }, ui.settingsTitle, h('label', { class: 'chk' }, ui.autoCheck, ui.autoCheckText), ui.reminderWrap, h('label', { class: 'chk' }, ui.speedText, ui.speedSel), ui.speedHint, ui.showFabWrap, ui.fabHint, ui.datesHint, h('div', { class: 'toolbar' }, ui.datesImport, ui.datesFile), ui.datesStatus, ui.backupHint, h('div', { class: 'toolbar' }, ui.backupBtn, ui.restoreBtn, ui.backupFile), ui.picStatus);
     // Update notice: shown when GitHub's latest release is newer than what runs here.
     ui.updText = h('span', { class: 'updtext' });
     ui.updGet = h('button', { class: 'btn small primary', type: 'button', onclick: () => openUpdate() });
@@ -592,26 +663,29 @@
     wireFabDrag();
     applyWidth(state.width);
     storageGet([UI_KEY]).then((r) => {
-      const prefs = r[UI_KEY] && typeof r[UI_KEY] === 'object' ? r[UI_KEY] : {};
-      state.width = applyWidth(typeof prefs.width === 'number' ? prefs.width : WIDTH.def);
-      if (typeof prefs.cooldownUntil === 'number' && prefs.cooldownUntil > Date.now()) state.cooldownUntil = prefs.cooldownUntil;
-      if (typeof prefs.countsPausedUntil === 'number' && prefs.countsPausedUntil > Date.now()) state.countsPausedUntil = prefs.countsPausedUntil;
-      if ((prefs.lang === 'ar' || prefs.lang === 'en') && prefs.lang !== lang) setLang(prefs.lang, true);
-      state.autoCheck = typeof prefs.autoCheck === 'boolean' ? prefs.autoCheck : autoCheckDefault(HOST);
-      ui.autoCheck.checked = state.autoCheck;
-      state.speed = SPEEDS[prefs.speed] ? prefs.speed : 'safe';
-      ui.speedSel.value = state.speed;
-      updateSpeedHint();
-      state.showFab = prefs.showFab !== false;
-      ui.showFab.checked = state.showFab;
-      const p = prefs.fabPos;
-      state.fabPos = p && (p.side === 'l' || p.side === 'r') && Number.isFinite(p.x) && Number.isFinite(p.b) ? { side: p.side, x: p.x, b: p.b } : null;
-      applyFab();
-      const upd = prefs.upd && typeof prefs.upd === 'object' ? prefs.upd : {};
-      state.upd = { at: Number(upd.at) || 0, seen: typeof upd.seen === 'string' ? upd.seen : '', rel: upd.rel && typeof upd.rel === 'object' ? upd.rel : null };
+      applyPrefs(r[UI_KEY]);
       prefsLoaded();
       checkForUpdate();
     });
+  }
+  function applyPrefs(saved) {
+    const prefs = saved && typeof saved === 'object' ? saved : {};
+    state.width = applyWidth(typeof prefs.width === 'number' ? prefs.width : WIDTH.def);
+    if (typeof prefs.cooldownUntil === 'number' && prefs.cooldownUntil > Date.now()) state.cooldownUntil = prefs.cooldownUntil;
+    if (typeof prefs.countsPausedUntil === 'number' && prefs.countsPausedUntil > Date.now()) state.countsPausedUntil = prefs.countsPausedUntil;
+    if ((prefs.lang === 'ar' || prefs.lang === 'en') && prefs.lang !== lang) setLang(prefs.lang, true);
+    state.autoCheck = typeof prefs.autoCheck === 'boolean' ? prefs.autoCheck : autoCheckDefault(HOST);
+    ui.autoCheck.checked = state.autoCheck;
+    state.speed = SPEEDS[prefs.speed] ? prefs.speed : 'safe';
+    ui.speedSel.value = state.speed;
+    updateSpeedHint();
+    state.showFab = prefs.showFab !== false;
+    ui.showFab.checked = state.showFab;
+    const p = prefs.fabPos;
+    state.fabPos = p && (p.side === 'l' || p.side === 'r') && Number.isFinite(p.x) && Number.isFinite(p.b) ? { side: p.side, x: p.x, b: p.b } : null;
+    applyFab();
+    const upd = prefs.upd && typeof prefs.upd === 'object' ? prefs.upd : {};
+    state.upd = { at: Number(upd.at) || 0, seen: typeof upd.seen === 'string' ? upd.seen : '', rel: upd.rel && typeof upd.rel === 'object' ? upd.rel : null };
   }
   // Every static label, in the current language; dynamic text is rebuilt by applySnapshot().
   function relabel() {
@@ -638,6 +712,9 @@
     ui.batchCount.setAttribute('aria-label', t('batchCountTitle'));
     labelBatch();
     ui.datesImport.textContent = t('datesImport');
+    ui.backupHint.textContent = t('backupHint');
+    ui.backupBtn.textContent = t('backupBtn');
+    ui.restoreBtn.textContent = t('restoreBtn');
     ui.updGet.textContent = t('updGet');
     ui.updLater.textContent = t('updLater');
     updateDatesStatus();
@@ -650,7 +727,7 @@
     ui.search.setAttribute('aria-label', t('searchPh'));
     ui.hideDoneText.textContent = t('hideHandled');
     ui.copy.textContent = t('copyUsernames');
-    const optKeys = ['filterAll', 'filterOthers', 'filterGained', 'filterLost', 'filterYouFollowed', 'filterYouUnfollowed', 'filterDeactivated', 'filterReactivated'];
+    const optKeys = ['filterAll', 'filterOthers', 'filterGained', 'filterLost', 'filterYouFollowed', 'filterYouUnfollowed', 'filterDeactivated', 'filterReactivated', 'filterRenamed'];
     ui.filterOpts.forEach((o, i) => { o.textContent = t(optKeys[i]); });
     for (const k of Object.keys(TABS)) ui.tile[k].label.textContent = t(TABS[k].label);
     ui.showProtectedText.textContent = t('showProtected');
@@ -890,10 +967,14 @@
     if (!meLookup) {
       meLookup = igGet(API.info(snap.uid)).then(async (info) => {
         const name = info && info.user && typeof info.user.username === 'string' ? info.user.username : '';
-        if (!name || state.snap !== snap) return false;
-        snap.me = name;
+        if (!name || !state.snap || state.snap.uid !== snap.uid) return false;
+        state.snap.me = name;
         ui.me.textContent = '@' + name;
-        await storageSet({ [acctStoreKey(snap.uid)]: { last: snap, prev: slimSnap(state.prev) } });
+        await withWork(async () => {
+          if (!state.snap) return;
+          state.snap.me = name; // the data was read again, so the name goes on the current copy
+          await storageSet({ [acctStoreKey(snap.uid)]: { last: state.snap, prev: slimSnap(state.prev) } });
+        }, true);
         return true;
       }).catch(() => false).finally(() => { meLookup = null; });
     }
@@ -977,10 +1058,12 @@
   }
   // The export zip as downloaded, or one of its files. From the zip: the pending requests, and the
   // recently unfollowed profiles as history events so the followed-again flag knows about them.
-  async function importPendingFile() {
+  function importPendingFile() {
     const f = ui.pendFile.files && ui.pendFile.files[0];
     ui.pendFile.value = '';
-    if (!f) return;
+    if (f) withWork(() => readPendingFile(f));
+  }
+  async function readPendingFile(f) {
     try {
       let text = '', unfollowedText = '';
       const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
@@ -1059,6 +1142,7 @@
     const open = typeof force === 'boolean' ? force : !state.open;
     state.open = open;
     if (open) { syncTheme(); applyWidth(state.width); }
+    if (open && state.stale) { state.stale = false; applySnapshot(); }
     if (open && !state.running) ui.fab.textContent = t('fab'); // the result shown after an automatic check has been seen
     ui.drawer.hidden = !open;
     ui.fabwrap.hidden = open;
@@ -1118,6 +1202,7 @@
     const notes = [];
     if (partial && partial.following) notes.push(t('partialWarn', { got: num(partial.following.got), total: num(partial.following.total), what: t('partialFollowing') }));
     if (partial && partial.followers) notes.push(t('partialWarn', { got: num(partial.followers.got), total: num(partial.followers.total), what: t('partialFollowers') }));
+    if (snap.unsure) notes.push(t('unsureNote', { n: num(snap.unsure) }));
     ui.notice.textContent = notes.join(' ');
     ui.notice.hidden = notes.length === 0;
     applyTiles();
@@ -1147,7 +1232,7 @@
   function visible(rows) {
     const q = state.q.trim().toLowerCase().replace(/^@/, '');
     if (!q) return rows;
-    return rows.filter((r) => r.u.includes(q) || (r.name && r.name.toLowerCase().includes(q)));
+    return rows.filter((r) => r.u.includes(q) || (r.from && r.from.includes(q)) || (r.name && r.name.toLowerCase().includes(q)));
   }
   const doneKey = (u) => state.tab + ':' + u;
   const isDone = (u) => !!state.done[doneKey(u)];
@@ -1237,7 +1322,7 @@
     } else if (state.tab === 'changes') {
       const evs = filteredEvents();
       if (!evs.length) { toast(t('toastNothing')); return; }
-      rows = [['date', 'event', 'username', 'name', 'profile']].concat(evs.map((e) => [new Date(e.at).toISOString(), e.type, e.u, e.name || '', profile(e.u)]));
+      rows = [['date', 'event', 'username', 'name', 'profile', 'previous_username']].concat(evs.map((e) => [new Date(e.at).toISOString(), e.type, e.u, e.name || '', profile(e.u), e.from || '']));
       name = 'follow-check-history.csv';
     } else {
       const list = listRows();
@@ -1515,6 +1600,7 @@
     you_unfollowed: { key: 'evYouUnfollowed', cls: '' },
     deactivated: { key: 'evDeactivated', cls: '' },
     reactivated: { key: 'evReactivated', cls: 'good' },
+    renamed: { key: 'evRenamed', cls: '' },
   };
   function filteredEvents() {
     let evs = state.hist && Array.isArray(state.hist.events) ? state.hist.events : [];
@@ -1544,11 +1630,12 @@
       if (g.youUnfollowed) parts.push(t('histYouUnfollowed', { n: num(g.youUnfollowed) }));
       if (g.deactivated) parts.push(t('histDeactivated', { n: num(g.deactivated) }));
       if (g.reactivated) parts.push(t('histReactivated', { n: num(g.reactivated) }));
+      if (g.renamed) parts.push(t('histRenamed', { n: num(g.renamed) }));
       ui.list.append(h('div', { class: 'group' }, fmtDT(g.at) + ' · ' + parts.join(' · ')));
       for (const e of g.events) {
         const row = rowNode({ u: e.u, name: e.name, priv: e.priv }, false);
         const ev = EV[e.type] || { key: 'evUnknown', cls: '' };
-        row.append(h('span', { class: 'chip ' + ev.cls }, t(ev.key)));
+        row.append(h('span', { class: 'chip ' + ev.cls }, t(ev.key, { u: e.from || '' })));
         ui.list.append(row);
       }
     }
@@ -1679,10 +1766,13 @@
   // auto: started by the panel itself (see maybeAutoCheck); the button at the bottom then carries the result.
   async function startCheck(auto) {
     if (state.running) return;
-    if (state.batch) { if (!auto) toast(t('batchRunning')); return; }
     const uid = cookie('ds_user_id');
     if (uid !== state.uid) await loadAccount(uid);
-    if (state.running) return;
+    await withWork(() => checkNow(uid, auto), auto);
+  }
+  async function checkNow(uid, auto) {
+    // Another tab may have finished a check while this one was getting ready.
+    if (auto && state.snap && Date.now() - state.snap.at < AUTO.maxAgeMs) return;
     state.running = true;
     state.ctl = { cancelled: false };
     ui.check.disabled = true;
@@ -1691,13 +1781,16 @@
     if (auto) ui.fab.textContent = t('fabChecking');
     showProgress({ phase: 'info' });
     try {
-      const snap = await runCheck(state.ctl, showProgress);
+      const snap = await runCheck(state.ctl, showProgress, state.snap);
       if (state.uid !== uid || snap.uid !== uid) throw new Cancelled(); // the account changed mid-check; never mix results
       snap.me = carryMe(snap, state.snap); // the account-info request can be throttled; keep the name we already know
+      const renames = renamesBetween(state.snap, snap);
+      const before = renameSnap(state.snap, renames);
+      if (renames.size) followRenames(renames);
       const knownEvents = state.hist && Array.isArray(state.hist.events) ? state.hist.events : [];
-      const events = eventsFrom(diff(state.snap, snap), snap.at, goneSet(knownEvents));
+      const events = eventsFrom(diff(before, snap), snap.at, goneSet(knownEvents)).concat(renameEvents(renames, snap, snap.at));
       state.hist = appendHistory(state.hist, pointFrom(snap), events, HIST_CAPS);
-      state.prev = state.snap;
+      state.prev = before;
       state.snap = snap;
       noteDates(events, snap.at);
       await storageSet({ [acctStoreKey(uid)]: { last: snap, prev: slimSnap(state.prev) }, [histStoreKey(uid)]: state.hist, [datesStoreKey(uid)]: state.dates });
@@ -1718,6 +1811,18 @@
       ui.cancel.hidden = true;
       ui.progress.hidden = true;
     }
+  }
+  // Moves everything kept under an old username to the new one. The history and the dates are saved by the check.
+  function followRenames(map) {
+    const uid = state.uid;
+    if (state.hist) state.hist = { points: state.hist.points, events: renameRows(state.hist.events, map) };
+    if (state.dates) state.dates = Object.assign({}, state.dates, { following: renameKeys(state.dates.following, map), followers: renameKeys(state.dates.followers, map) });
+    state.white = renameKeys(state.white, map);
+    state.done = renameKeys(state.done, map);
+    state.counts = renameKeys(state.counts, map);
+    state.log = renameRows(state.log, map);
+    state.pending = renameRows(state.pending, map);
+    storageSet({ [whiteStoreKey(uid)]: state.white, [doneStoreKey(uid)]: state.done, [logStoreKey(uid)]: state.log, [pendStoreKey(uid)]: state.pending, [COUNTS_KEY]: state.counts });
   }
   function cancelCheck() { if (state.ctl) state.ctl.cancelled = true; }
 
@@ -1752,24 +1857,33 @@
     updateSideBtns();
     applySnapshot();
     if (!uid) return;
-    const r = await storageGet([acctStoreKey(uid), doneStoreKey(uid), histStoreKey(uid), whiteStoreKey(uid), actStoreKey(uid), logStoreKey(uid), pendStoreKey(uid), datesStoreKey(uid), COUNTS_KEY, 'fbc', 'fbcDone']);
+    const r = await storageGet(accountKeys(uid).concat(['fbc', 'fbcDone']));
     if (seq !== loadSeq) return; // another account took over while loading
-    let acct = r[acctStoreKey(uid)];
-    let done = r[doneStoreKey(uid)];
-    if (!acct && r.fbc && typeof r.fbc === 'object') {
+    if (!r[acctStoreKey(uid)] && r.fbc && typeof r.fbc === 'object') {
       const m = await migrateLegacy(uid, r.fbc, r.fbcDone);
       if (seq !== loadSeq) return;
-      if (m) { acct = m.acct; done = m.done; }
+      if (m) { r[acctStoreKey(uid)] = m.acct; r[doneStoreKey(uid)] = m.done; }
     }
-    state.snap = acct && isSnap(acct.last) ? acct.last : null;
-    state.prev = acct && isSnap(acct.prev) ? acct.prev : null;
+    adoptStored(uid, r);
+    applySnapshot();
+    maybeAutoCheck();
+  }
+  // The two things a tab may save while another one works: the protected accounts and the ticks.
+  function adoptMarks(uid, r) {
+    const done = r[doneStoreKey(uid)], white = r[whiteStoreKey(uid)];
     state.done = done && typeof done === 'object' ? done : {};
-    const white = r[whiteStoreKey(uid)];
     state.white = white && typeof white === 'object' && !Array.isArray(white) ? white : {};
     updateProtectedBtn();
+  }
+  // Puts what storage holds for the account into memory.
+  function adoptStored(uid, r) {
+    const acct = r[acctStoreKey(uid)];
+    adoptMarks(uid, r);
+    state.snap = acct && isSnap(acct.last) ? acct.last : null;
+    state.prev = acct && isSnap(acct.prev) ? acct.prev : null;
     const act = r[actStoreKey(uid)];
     state.actions = act && typeof act === 'object' && Array.isArray(act.times) ? { times: act.times, pausedUntil: Number(act.pausedUntil) || 0, warned: !!act.warned } : freshActions();
-    state.counts = pruneCounts(r[COUNTS_KEY], Date.now(), COUNTS.cap, COUNTS.ttlMs);
+    state.counts = pruneCounts(mergeCounts(state.counts, r[COUNTS_KEY]), Date.now(), COUNTS.cap, COUNTS.ttlMs);
     const rawLog = r[logStoreKey(uid)];
     state.log = Array.isArray(rawLog) ? rawLog.filter((e) => e && typeof e.at === 'number' && typeof e.u === 'string').slice(-LOG_CAP) : [];
     state.pending = mergePending([], Array.isArray(r[pendStoreKey(uid)]) ? r[pendStoreKey(uid)] : [], Date.now()).pending;
@@ -1796,9 +1910,41 @@
       storageSet({ [datesStoreKey(uid)]: state.dates });
     }
     updateDatesStatus();
-    applySnapshot();
-    maybeAutoCheck();
   }
+  // Reads the account again because another tab may have saved it. Redraws nothing; showStored() does.
+  async function refreshAccount(marksOnly) {
+    const uid = state.uid;
+    if (!uid) return;
+    let seq, r;
+    do {
+      seq = writeSeq;
+      r = await storageGet(accountKeys(uid));
+      if (state.uid !== uid) return;
+    } while (seq !== writeSeq);
+    if (!r[acctStoreKey(uid)] && state.snap) return; // storage did not answer; keep what is here
+    if (marksOnly) { adoptMarks(uid, r); return; }
+    adoptStored(uid, r);
+    if (state.snap) state.lists = derive(new Map(state.snap.following.map((x) => [x.u, x])), new Map(state.snap.followers.map((x) => [x.u, x])));
+    refreshFlags();
+  }
+  // A closed panel is only marked, and redrawn when it opens.
+  function showStored() { if (state.open) applySnapshot(); else state.stale = true; }
+  // Another tab saved something. Several saves come together, so they are answered once.
+  const changed = new Set();
+  let changedTimer = 0;
+  if (tabs) tabs.onmessage = (e) => {
+    const keys = e && e.data && Array.isArray(e.data.keys) ? e.data.keys : [];
+    for (const k of keys) if (typeof k === 'string') changed.add(k);
+    clearTimeout(changedTimer);
+    changedTimer = setTimeout(async () => {
+      const got = new Set(changed);
+      changed.clear();
+      if (got.has(UI_KEY)) { const r = await storageGet([UI_KEY]); if (r[UI_KEY]) applyPrefs(r[UI_KEY]); }
+      if (!state.uid || !accountKeys(state.uid).some((k) => got.has(k))) return;
+      await refreshAccount(working); // while this tab works, only it writes the rest
+      if (!working) showStored();
+    }, 200);
+  };
   // Instagram can switch accounts without a reload, so follow the login cookie.
   function watchAccount() {
     const uid = cookie('ds_user_id');
@@ -2109,9 +2255,12 @@
     ui.ledger.textContent = t('ledger', { nf: num(snap.following.length), nfRaw: snap.following.length, nw: num(snap.followers.length), nwRaw: snap.followers.length });
     applyTiles();
   }
-  async function followRow(r, row, btn) {
+  function followRow(r, row, btn) {
     btn.classList.remove('arm');
     btn.textContent = t('follow');
+    return withWork(() => followRowNow(r, row, btn));
+  }
+  async function followRowNow(r, row, btn) {
     if (!state.actions.warned) {
       const ok = await askConfirm('unfollowWarnTitle', 'unfollowWarn', 'unfollowWarnOk', warnVars());
       if (!ok) return;
@@ -2152,9 +2301,12 @@
       btn.textContent = t('follow');
     }
   }
-  async function unfollowRow(r, btn) {
+  function unfollowRow(r, btn) {
     btn.classList.remove('arm');
     btn.textContent = t('unfollow');
+    return withWork(() => unfollowRowNow(r, btn));
+  }
+  async function unfollowRowNow(r, btn) {
     if (!state.actions.warned) {
       const ok = await askConfirm('unfollowWarnTitle', 'unfollowWarn', 'unfollowWarnOk', warnVars());
       if (!ok) return;
@@ -2214,10 +2366,11 @@
     if (!rows.length) { toast(t('batchNothing')); return; }
     const vars = { n: num(rows.length), a: Math.round(sp.minMs / 1000), b: Math.round(sp.maxMs / 1000), h: sp.perHour, eta: fmtDur(batchEstimate(rows.length, sp, state.actions.times, Date.now(), 2000)) };
     if (!await askConfirm('batchTitle', state.speed === 'safe' ? 'batchConfirm' : 'batchConfirmRisky', 'batchOk', vars)) return;
-    if (state.batch || state.running) return;
-    state.actions.warned = true;
-    saveActions();
-    runBatch(rows, sp);
+    withWork(() => {
+      state.actions.warned = true;
+      saveActions();
+      return runBatch(rows, sp);
+    });
   }
   async function runBatch(rows, sp) {
     const uid = state.uid;
@@ -2351,12 +2504,16 @@
     const rel = await fetchRelationship(p.u);
     if (!rel.id) throw new Error('no account id');
     p.id = rel.id;
+    state.pending = state.pending.map((x) => (x.u === p.u ? Object.assign({}, x, { id: rel.id }) : x)); // p may be from before the data was read again
     savePending();
     return p.id;
   }
-  async function checkPendingRow(p, row, btn) {
+  function checkPendingRow(p, row, btn) {
     if (btn.disabled) return;
     if (Date.now() < state.cooldownUntil) { toast(t('pillPaused', { t: fmtT(state.cooldownUntil) })); return; }
+    return withWork(() => checkPendingRowNow(p, row, btn));
+  }
+  async function checkPendingRowNow(p, row, btn) {
     btn.disabled = true;
     const label = btn.textContent;
     btn.textContent = t('pillChecking');
@@ -2377,7 +2534,10 @@
     }
   }
   // Runs one write action under the shared limits: the warning once, the blocker, then the pre-check, the request and the log.
-  async function runAction(kind, r, btn, label, undoOf) {
+  function runAction(kind, r, btn, label, undoOf) {
+    return withWork(() => runActionNow(kind, r, btn, label, undoOf));
+  }
+  async function runActionNow(kind, r, btn, label, undoOf) {
     if (!state.actions.warned) {
       const ok = await askConfirm('unfollowWarnTitle', 'unfollowWarn', 'unfollowWarnOk', warnVars());
       if (!ok) return false;
@@ -2477,10 +2637,65 @@
     state.dates = applyDateEvents(state.dates, events);
     updateDatesStatus();
   }
-  async function importDatesFile() {
+  // App builds before 1.0.26 ignore file inputs, so say that instead of doing nothing.
+  function pickFile(input) {
+    const app = hostApp();
+    if (app && typeof app.canPickFiles !== 'function') { toast(t('needUpdate')); return; }
+    input.click();
+  }
+  // --- backup and restore: everything stored for this account, plus the language, the speed and the automatic check.
+  async function saveBackup() {
+    const uid = state.uid;
+    if (!uid) { toast(t('statusLogin')); return; }
+    const r = await storageGet(accountKeys(uid));
+    if (state.uid !== uid) return;
+    if (!r[acctStoreKey(uid)]) { toast(t(state.snap ? 'backupFailed' : 'emptyClick')); return; }
+    const now = Date.now(), me = state.snap && state.snap.me ? state.snap.me : '';
+    const text = buildBackup({ version: SCRIPT_VERSION, at: now, uid, me, data: {
+      acct: r[acctStoreKey(uid)], hist: r[histStoreKey(uid)], done: r[doneStoreKey(uid)], white: r[whiteStoreKey(uid)], log: r[logStoreKey(uid)],
+      pending: r[pendStoreKey(uid)], dates: r[datesStoreKey(uid)], actions: r[actStoreKey(uid)], counts: r[COUNTS_KEY],
+      prefs: { lang, speed: state.speed, autoCheck: state.autoCheck },
+    } });
+    downloadText('follow-check-backup-' + (me ? me + '-' : '') + new Date(now).toISOString().slice(0, 10) + '.json', 'application/json', text);
+  }
+  async function restoreBackup() {
+    const f = ui.backupFile.files && ui.backupFile.files[0];
+    ui.backupFile.value = '';
+    if (!f) return;
+    const uid = state.uid;
+    if (!uid) { toast(t('statusLogin')); return; }
+    let b;
+    try { b = parseBackup(await f.text(), uid, Date.now()); } catch (e) { b = { ok: false, why: 'bad' }; }
+    if (!b.ok) { toast(t(b.why === 'other' ? 'restoreOther' : b.why === 'newer' ? 'restoreNewer' : 'restoreBad')); return; }
+    const d = b.data, last = d.acct && d.acct.last;
+    const vars = { when: b.at ? fmtDT(b.at) : '?', a: num(last ? last.following.length : 0), b: num(last ? last.followers.length : 0), p: num(Object.keys(d.white).length), e: num(d.hist ? d.hist.events.length : 0) };
+    if (!await askConfirm('restoreTitle', 'restoreText', 'restoreOk', vars) || state.uid !== uid) return;
+    await withWork(async () => {
+      const actions = mergeActions(state.actions, d.actions, Date.now()); // a restore must not win back quota
+      const counts = mergeCounts(state.counts, d.counts);
+      state.snap = null; state.prev = null; state.hist = null; state.dates = null; state.lists = null;
+      const stored = {
+        [acctStoreKey(uid)]: d.acct, [histStoreKey(uid)]: d.hist, [doneStoreKey(uid)]: d.done, [whiteStoreKey(uid)]: d.white, [logStoreKey(uid)]: d.log,
+        [pendStoreKey(uid)]: d.pending, [datesStoreKey(uid)]: d.dates, [actStoreKey(uid)]: actions, [COUNTS_KEY]: counts,
+      };
+      await storageSet(stored);
+      adoptStored(uid, stored);
+      if (d.prefs.speed) { state.speed = d.prefs.speed; ui.speedSel.value = state.speed; }
+      if (typeof d.prefs.autoCheck === 'boolean') { state.autoCheck = d.prefs.autoCheck; ui.autoCheck.checked = state.autoCheck; }
+      if (d.prefs.lang) lang = d.prefs.lang;
+      saveUi();
+      relabel();
+      state.tab = 'notback';
+      applySnapshot();
+      toast(t('toastRestored'));
+    });
+  }
+  function importDatesFile() {
     const f = ui.datesFile.files && ui.datesFile.files[0];
     ui.datesFile.value = '';
-    if (!f || !state.uid) return;
+    if (f && state.uid) withWork(() => readDatesFile(f));
+  }
+  async function readDatesFile(f) {
     try {
       let files;
       const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
